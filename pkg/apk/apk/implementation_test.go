@@ -1145,6 +1145,46 @@ func TestDiscoverKeysRSA(t *testing.T) {
 	require.Equal(t, "rsa-test.rsa.pub", keys[0].ID)
 }
 
+func TestDiscoverKeysPlainHTTPRepository(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	jwksBody, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &rsaKey.PublicKey, KeyID: "rsa-test"}}})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		jwksURI string
+		wantErr bool
+	}{
+		{name: "same origin", jwksURI: "http://repo.example/repo/jwks"},
+		{name: "same host, other port", jwksURI: "http://repo.example:8080/repo/jwks", wantErr: true},
+		{name: "other host", jwksURI: "http://keys.example/repo/jwks", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			jwksCalls := 0
+			transport := discoverKeysRoundTripper(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/repo/apk-configuration" {
+					return discoveryHTTPResponse(req, http.StatusOK, fmt.Sprintf(`{"jwks_uri":%q}`, tt.jwksURI), nil), nil
+				}
+				jwksCalls++
+				return discoveryHTTPResponse(req, http.StatusOK, string(jwksBody), nil), nil
+			})
+
+			keys, err := DiscoverKeys(t.Context(), &http.Client{Transport: transport}, auth.StaticAuth("", "", ""), "http://repo.example/repo")
+			if tt.wantErr {
+				require.Error(t, err)
+				require.Zero(t, jwksCalls, "a plain-HTTP jwks_uri off the repository origin must not be requested")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+			require.Equal(t, "rsa-test.rsa.pub", keys[0].ID)
+		})
+	}
+}
+
 type discoverKeysRoundTripper func(*http.Request) (*http.Response, error)
 
 func (rt discoverKeysRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
