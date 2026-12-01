@@ -276,3 +276,78 @@ func TestFlightCacheFailedCallEvictsOnlyItsOwnEntry(t *testing.T) {
 	require.Equal(t, 42, v)
 	require.False(t, called)
 }
+
+// TestFlightCacheTTL checks that a completed entry is refetched once it is
+// older than the TTL, while a call still in flight is shared however long it
+// takes.
+func TestFlightCacheTTL(t *testing.T) {
+	const ttl = time.Minute
+	s := newFlightCacheWithTTL[string, int](1, ttl)
+	var mux sync.Mutex
+	now := time.Unix(0, 0)
+	s.now = func() time.Time {
+		mux.Lock()
+		defer mux.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mux.Lock()
+		defer mux.Unlock()
+		now = now.Add(d)
+	}
+
+	// A caller that arrives while the first call is in flight joins it, even
+	// after the clock has passed the TTL.
+	var called atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	first := make(chan int, 1)
+	go func() {
+		v, _, _ := s.Do("k", func() (int, error) {
+			called.Add(1)
+			close(started)
+			<-release
+			return 1, nil
+		})
+		first <- v
+	}()
+	<-started
+	advance(2 * ttl)
+	joined := make(chan int, 1)
+	go func() {
+		v, _, _ := s.Do("k", func() (int, error) {
+			called.Add(1)
+			return 2, nil
+		})
+		joined <- v
+	}()
+	time.Sleep(50 * time.Millisecond) // Let the second caller join the in-flight call.
+	close(release)
+	require.Equal(t, 1, <-first)
+	require.Equal(t, 1, <-joined)
+	require.EqualValues(t, 1, called.Load(), "the in-flight call is shared")
+
+	// Within the TTL of the call completing, the result is reused.
+	advance(ttl - time.Second)
+	v, hit, err := s.Do("k", func() (int, error) { return 3, nil })
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Equal(t, 1, v)
+
+	// Once the result is older than the TTL, the next caller refetches.
+	advance(time.Second)
+	v, hit, err = s.Do("k", func() (int, error) { return 4, nil })
+	require.NoError(t, err)
+	require.False(t, hit)
+	require.Equal(t, 4, v)
+
+	// A failed refresh returns the expired value without an error and leaves
+	// it expired, so the next caller refreshes again.
+	advance(ttl)
+	v, _, err = s.Do("k", func() (int, error) { return 0, assert.AnError })
+	require.NoError(t, err)
+	require.Equal(t, 4, v)
+	v, _, err = s.Do("k", func() (int, error) { return 5, nil })
+	require.NoError(t, err)
+	require.Equal(t, 5, v)
+}
