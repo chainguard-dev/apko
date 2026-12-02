@@ -18,5 +18,6 @@ import "github.com/spf13/cobra"
 
 func addJWKSAllowedOriginFlag(cmd *cobra.Command, origins *[]string) {
 	cmd.Flags().StringSliceVar(origins, "jwks-allowed-origin", nil,
-		"additional trusted HTTPS origin for repository JWKS discovery (may be repeated)")
+		"additional trusted origin for repository JWKS discovery: an https:// origin may serve JWKS for any repository; "+
+			"an http:// origin lets only a repository on that same origin serve its JWKS over plain HTTP (may be repeated)")
 }

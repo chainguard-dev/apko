@@ -157,8 +157,11 @@ func WithAuthenticator(a auth.Authenticator) Option {
 }
 
 // WithJWKSAllowedOrigins allows key discovery to fetch JWKS documents from
-// HTTPS origins other than the repository origin. Origins must include the
-// scheme and may not include a path, query, fragment, or user information.
+// HTTPS origins other than the repository origin. An HTTP origin instead
+// allows a plain-HTTP repository on that same origin to serve its own JWKS
+// over plain HTTP; it never allows other repositories to use it. Origins must
+// include the scheme and may not include a path, query, fragment, or user
+// information.
 func WithJWKSAllowedOrigins(origins ...string) Option {
 	return func(o *opts) error {
 		for _, origin := range origins {

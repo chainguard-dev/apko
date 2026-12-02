@@ -316,8 +316,10 @@ func WithAuthenticator(a auth.Authenticator) Option {
 	}
 }
 
-// WithJWKSAllowedOrigins trusts additional HTTPS origins for repository key
-// discovery. Use this for mirrors that publish their JWKS on a separate host.
+// WithJWKSAllowedOrigins trusts additional origins for repository key
+// discovery. Use an HTTPS origin for mirrors that publish their JWKS on a
+// separate host, or the repository's own HTTP origin to let a plain-HTTP
+// repository serve its JWKS over plain HTTP.
 func WithJWKSAllowedOrigins(origins ...string) Option {
 	return func(bc *Context) error {
 		bc.o.JWKSAllowedOrigins = append(bc.o.JWKSAllowedOrigins, origins...)

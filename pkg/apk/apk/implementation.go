@@ -1309,23 +1309,16 @@ func FetchKeyBytes(ctx context.Context, client *http.Client, a auth.Authenticato
 	return b, nil
 }
 
-// normalizeJWKSOrigin validates and canonicalizes an explicitly trusted HTTPS
-// origin. Paths other than the root are not part of an origin and are rejected.
+// normalizeJWKSOrigin validates and canonicalizes an explicitly trusted origin.
+// Paths other than the root are not part of an origin and are rejected.
 func normalizeJWKSOrigin(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", err
 	}
-	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.Opaque != "" ||
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Opaque != "" ||
 		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return "", fmt.Errorf("must be an HTTPS origin without user info, path, query, or fragment")
-	}
-	return httpsOrigin(u)
-}
-
-func httpsOrigin(u *url.URL) (string, error) {
-	if u == nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" {
-		return "", fmt.Errorf("must have an HTTPS scheme and host")
+		return "", fmt.Errorf("must be an HTTP(S) origin without user info, path, query, or fragment")
 	}
 	return canonicalHTTPOrigin(u)
 }
@@ -1355,10 +1348,11 @@ func canonicalHTTPOrigin(u *url.URL) (string, error) {
 	return u.Scheme + "://" + net.JoinHostPort(host, port), nil
 }
 
-// validateJWKSURI accepts a jwks_uri on the repository's own origin, or an
-// HTTPS jwks_uri on an explicitly allowed origin. A plain-HTTP repository may
-// serve its keys over plain HTTP from that same origin: its index already
-// arrives that way, so it trusts no new party.
+// validateJWKSURI accepts an HTTPS jwks_uri on the repository's own origin or
+// on an explicitly allowed origin. A plain-HTTP jwks_uri is accepted only on
+// the repository's own origin, and only when that origin is explicitly
+// allowed: keys fetched over plain HTTP are not protected in transit, so an
+// on-path attacker could replace both them and the index they verify.
 func validateJWKSURI(raw string, repositoryURL *url.URL, allowedOrigins map[string]struct{}) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -1368,13 +1362,17 @@ func validateJWKSURI(raw string, repositoryURL *url.URL, allowedOrigins map[stri
 	if err != nil {
 		return nil, fmt.Errorf("invalid jwks_uri: %w", err)
 	}
+	_, allowed := allowedOrigins[targetOrigin]
 	if repositoryOrigin, err := canonicalHTTPOrigin(repositoryURL); err == nil && targetOrigin == repositoryOrigin {
-		return u, nil
+		if u.Scheme == "https" || allowed {
+			return u, nil
+		}
+		return nil, fmt.Errorf("plain-HTTP jwks_uri on repository origin %q requires explicitly allowing that origin", targetOrigin)
 	}
 	if u.Scheme != "https" {
 		return nil, fmt.Errorf("jwks_uri must be HTTPS unless it is on the repository origin")
 	}
-	if _, ok := allowedOrigins[targetOrigin]; ok {
+	if allowed {
 		return u, nil
 	}
 	return nil, fmt.Errorf("jwks_uri origin %q is not the repository origin or an explicitly allowed JWKS origin", targetOrigin)
