@@ -15,6 +15,8 @@ import (
 	"text/template"
 	"time"
 
+	kgzip "github.com/klauspost/compress/gzip"
+
 	"chainguard.dev/apko/pkg/limitio"
 )
 
@@ -281,7 +283,7 @@ func indexFromArchive(archive io.ReadCloser, parse func(record []byte) (*Package
 		opt(o)
 	}
 
-	gzipReader, err := gzip.NewReader(archive)
+	gzipReader, err := kgzip.NewReader(archive)
 	if err != nil {
 		return nil, err
 	}
