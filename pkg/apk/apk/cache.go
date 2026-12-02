@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"go.opentelemetry.io/otel"
@@ -36,17 +37,33 @@ import (
 type flightCache[K comparable, V any] struct {
 	mux sync.Mutex
 	lru *simplelru.LRU[K, *flightLoad[V]]
+
+	// ttl, when positive, is how long a completed call stays cached before
+	// the next caller for its key starts a new call. Zero keeps entries until
+	// they are evicted or forgotten.
+	ttl time.Duration
+	now func() time.Time
 }
 
 // flightLoad is one in-flight or completed call. Entries are pointers so a
 // caller can tell its own entry apart from a newer one for the same key.
 type flightLoad[V any] struct {
 	load func() (V, error)
+
+	// loadedAt is when load returned, or zero while it is still running.
+	// Guarded by the owning flightCache's mux.
+	loadedAt time.Time
 }
 
 func newFlightCache[K comparable, V any](maxEntries int) *flightCache[K, V] {
+	return newFlightCacheWithTTL[K, V](maxEntries, 0)
+}
+
+func newFlightCacheWithTTL[K comparable, V any](maxEntries int, ttl time.Duration) *flightCache[K, V] {
 	return &flightCache[K, V]{
 		lru: newLRU[K, *flightLoad[V]](maxEntries, nil),
+		ttl: ttl,
+		now: time.Now,
 	}
 }
 
@@ -63,9 +80,13 @@ func newLRU[K comparable, V any](maxEntries int, onEvict simplelru.EvictCallback
 // permanently failing for transient errors: the caller that ran the failing
 // call gets its error, while callers that only joined that in-flight call
 // retry once with their own call instead of all reporting the same transient
-// error. The boolean result reports whether the key was already present,
-// including an in-flight call; for a retried caller it describes the retry,
-// so it is false when that caller ended up running its own call.
+// error. With a TTL, a completed entry older than the TTL counts as missing,
+// while an in-flight call is always shared. If the call that refreshes an
+// expired entry fails, it returns the expired value without an error, and
+// that value stays expired so the next caller tries again. The boolean
+// result reports whether the key was already present, including an
+// in-flight call; for a retried caller it describes the retry, so it is
+// false when that caller ended up running its own call.
 func (f *flightCache[K, V]) Do(key K, fn func() (V, error)) (V, bool, error) {
 	value, hit, err := f.do(key, fn)
 	if err != nil && hit {
@@ -77,8 +98,29 @@ func (f *flightCache[K, V]) Do(key K, fn func() (V, error)) (V, bool, error) {
 func (f *flightCache[K, V]) do(key K, fn func() (V, error)) (V, bool, error) {
 	f.mux.Lock()
 	entry, hit := f.lru.Get(key)
+	var stale *flightLoad[V]
+	if hit && f.expired(entry) {
+		hit, stale = false, entry
+	}
 	if !hit {
-		entry = &flightLoad[V]{load: sync.OnceValues(fn)}
+		entry = &flightLoad[V]{}
+		entry.load = sync.OnceValues(func() (V, error) {
+			value, err := fn()
+			fellBack := false
+			if err != nil && stale != nil {
+				if old, oldErr := stale.load(); oldErr == nil {
+					value, err, fellBack = old, nil, true
+				}
+			}
+			f.mux.Lock()
+			entry.loadedAt = f.now()
+			if fellBack {
+				// Keep the old value's age so the next caller tries again.
+				entry.loadedAt = stale.loadedAt
+			}
+			f.mux.Unlock()
+			return value, err
+		})
 		f.lru.Add(key, entry)
 	}
 	f.mux.Unlock()
@@ -95,6 +137,12 @@ func (f *flightCache[K, V]) do(key K, fn func() (V, error)) (V, bool, error) {
 	}
 
 	return value, hit, err
+}
+
+// expired reports whether entry is a completed call older than the TTL. The
+// caller must hold f.mux.
+func (f *flightCache[K, V]) expired(entry *flightLoad[V]) bool {
+	return f.ttl > 0 && !entry.loadedAt.IsZero() && f.now().Sub(entry.loadedAt) >= f.ttl
 }
 
 // Forget removes the given key from the cache.
@@ -125,6 +173,11 @@ type Cache struct {
 
 const discoverKeysCacheMaxEntries = 64
 
+// discoverKeysCacheTTL bounds how long a repository's discovered keys are
+// reused, so a long-running process picks up a changed key set without a
+// restart.
+const discoverKeysCacheTTL = 10 * time.Minute
+
 // NewCache returns a new Cache, which allows us to persist the results of HEAD requests
 // for a given URL across multiple builds. This is generally desirable when building many images
 // all at once, since we can eliminate round trips to HEAD the same e.g. APKINDEX repeatedly.
@@ -140,7 +193,7 @@ func NewCache(etag bool) *Cache {
 	c := &Cache{
 		headFlight:   &singleflight.Group{},
 		getFlight:    &singleflight.Group{},
-		discoverKeys: newFlightCache[string, []Key](discoverKeysCacheMaxEntries),
+		discoverKeys: newFlightCacheWithTTL[string, []Key](discoverKeysCacheMaxEntries, discoverKeysCacheTTL),
 	}
 
 	if etag {
