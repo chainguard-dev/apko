@@ -1145,6 +1145,114 @@ func TestDiscoverKeysRSA(t *testing.T) {
 	require.Equal(t, "rsa-test.rsa.pub", keys[0].ID)
 }
 
+func TestDiscoverKeysPlainHTTPRepository(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	jwksBody, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &rsaKey.PublicKey, KeyID: "rsa-test"}}})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name       string
+		repository string
+		jwksURI    string
+		allowed    []string
+		wantErr    string
+	}{
+		{
+			name:    "same origin without opt-in",
+			jwksURI: "http://repo.example/repo/jwks",
+			wantErr: `plain-HTTP jwks_uri on repository origin "http://repo.example:80" requires explicitly allowing that origin`,
+		},
+		{name: "same origin with opt-in", jwksURI: "http://repo.example/repo/jwks", allowed: []string{"http://repo.example"}},
+		{name: "opt-in matches canonical origin", jwksURI: "http://Repo.Example.:80/repo/jwks", allowed: []string{"http://REPO.example:80/"}},
+		{
+			name:    "opted-in repository, other port",
+			jwksURI: "http://repo.example:8080/repo/jwks",
+			allowed: []string{"http://repo.example", "http://repo.example:8080"},
+			wantErr: "jwks_uri must be HTTPS unless it is on the repository origin",
+		},
+		{
+			name:    "allowed HTTP origin is not a JWKS host for other repositories",
+			jwksURI: "http://keys.example/repo/jwks",
+			allowed: []string{"http://repo.example", "http://keys.example"},
+			wantErr: "jwks_uri must be HTTPS unless it is on the repository origin",
+		},
+		{
+			name:       "HTTPS repository cannot use an allowed HTTP origin",
+			repository: "https://repo.example/repo",
+			jwksURI:    "http://repo.example/repo/jwks",
+			allowed:    []string{"http://repo.example"},
+			wantErr:    "jwks_uri must be HTTPS unless it is on the repository origin",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repository := tt.repository
+			if repository == "" {
+				repository = "http://repo.example/repo"
+			}
+			jwksCalls := 0
+			transport := discoverKeysRoundTripper(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/repo/apk-configuration" {
+					return discoveryHTTPResponse(req, http.StatusOK, fmt.Sprintf(`{"jwks_uri":%q}`, tt.jwksURI), nil), nil
+				}
+				jwksCalls++
+				return discoveryHTTPResponse(req, http.StatusOK, string(jwksBody), nil), nil
+			})
+
+			keys, err := DiscoverKeys(t.Context(), &http.Client{Transport: transport}, auth.StaticAuth("", "", ""), repository, tt.allowed...)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.Zero(t, jwksCalls, "a rejected plain-HTTP jwks_uri must not be requested")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+			require.Equal(t, "rsa-test.rsa.pub", keys[0].ID)
+		})
+	}
+}
+
+func TestDiscoverKeysPlainHTTPRedirectRequiresOptIn(t *testing.T) {
+	tests := []struct {
+		name    string
+		allowed []string
+		wantErr bool
+	}{
+		{name: "without opt-in", allowed: []string{"https://keys.example"}, wantErr: true},
+		{name: "with opt-in", allowed: []string{"https://keys.example", "http://repo.example"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			targetCalls := 0
+			transport := discoverKeysRoundTripper(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.String() {
+				case "http://repo.example/repo/apk-configuration":
+					return discoveryHTTPResponse(req, http.StatusOK, `{"jwks_uri":"https://keys.example/jwks"}`, nil), nil
+				case "https://keys.example/jwks":
+					return discoveryHTTPResponse(req, http.StatusFound, "", http.Header{"Location": []string{"http://repo.example/keys"}}), nil
+				case "http://repo.example/keys":
+					targetCalls++
+					return discoveryHTTPResponse(req, http.StatusOK, `{"keys":[]}`, nil), nil
+				default:
+					return nil, fmt.Errorf("unexpected request to %s", req.URL)
+				}
+			})
+
+			_, err := DiscoverKeys(t.Context(), &http.Client{Transport: transport}, auth.StaticAuth("", "", ""), "http://repo.example/repo", tt.allowed...)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "requires explicitly allowing that origin")
+				require.Zero(t, targetCalls, "an HTTPS JWKS must not redirect to plain HTTP without opt-in")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, 1, targetCalls)
+		})
+	}
+}
+
 type discoverKeysRoundTripper func(*http.Request) (*http.Response, error)
 
 func (rt discoverKeysRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -1295,7 +1403,7 @@ func TestDiscoverKeysRejectsInvalidAllowedJWKSOrigins(t *testing.T) {
 		name   string
 		origin string
 	}{
-		{name: "HTTP scheme", origin: "http://keys.example"},
+		{name: "unsupported scheme", origin: "ftp://keys.example"},
 		{name: "userinfo", origin: "https://user:pass@keys.example"},
 		{name: "path", origin: "https://keys.example/jwks"},
 		{name: "query", origin: "https://keys.example?token=secret"},
