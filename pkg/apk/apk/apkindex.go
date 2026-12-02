@@ -106,8 +106,13 @@ func ParsePackageIndex(apkIndexUnpacked io.Reader) ([]*Package, error) {
 // stanza with each line terminated by "\n" (line endings are normalized by
 // the scanner) and is only valid until parse returns. Stanzas that name no
 // package are dropped, as is a final stanza not followed by a blank line,
-// though its fields are still checked.
+// though its fields are still checked. A stanza larger than
+// maxIndexRecordSize fails the parse.
 func parsePackageIndex(apkIndexUnpacked io.Reader, parse func(record []byte) (*Package, error)) ([]*Package, error) {
+	return parsePackageIndexMax(apkIndexUnpacked, maxIndexRecordSize, parse)
+}
+
+func parsePackageIndexMax(apkIndexUnpacked io.Reader, maxRecord int, parse func(record []byte) (*Package, error)) ([]*Package, error) {
 	if closer, ok := apkIndexUnpacked.(io.Closer); ok {
 		defer closer.Close()
 	}
@@ -155,6 +160,10 @@ func parsePackageIndex(apkIndexUnpacked io.Reader, parse func(record []byte) (*P
 
 		if line[1] != ':' {
 			return nil, fmt.Errorf("cannot parse line %d: expected \":\" not found", linenr)
+		}
+
+		if len(record)+len(line)+1 > maxRecord {
+			return nil, fmt.Errorf("APKINDEX record exceeds %d bytes", maxRecord)
 		}
 
 		record = append(record, line...)

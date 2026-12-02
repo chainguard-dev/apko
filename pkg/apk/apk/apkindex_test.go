@@ -345,3 +345,21 @@ func TestParsePackageIndexStanzaBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestParsePackageIndexBoundsRecord(t *testing.T) {
+	stanza := "P:a\nV:1\n"
+	record := stanza + "\n"
+
+	pkgs, err := parsePackageIndexMax(strings.NewReader(record+record), len(stanza), parseIndexRecord)
+	require.NoError(t, err)
+	require.Len(t, pkgs, 2)
+
+	pkgs, err = parsePackageIndexMax(strings.NewReader(record+"P:b\nV:1\nX:y\n\n"), len(stanza), parseIndexRecord)
+	require.ErrorContains(t, err, "record exceeds")
+	require.Nil(t, pkgs)
+
+	// An unterminated stanza of ignored lines must also hit the cap.
+	pkgs, err = parsePackageIndexMax(strings.NewReader("X:1234\nX:5678\n"), len(stanza), parseIndexRecord)
+	require.ErrorContains(t, err, "record exceeds")
+	require.Nil(t, pkgs)
+}

@@ -134,9 +134,9 @@ func scanIndexArchive(r io.Reader, maxSize int64, fn func(record []byte) error) 
 	}
 }
 
-// maxIndexRecordSize bounds one package stanza of an index being scanned. A
-// line is already bounded by the scanner, but a stanza is not, and without
-// this one could grow to the decompressed size of the whole index.
+// maxIndexRecordSize bounds one package stanza of an index. A line is already
+// bounded by the scanner, but a stanza is not, and without this one could grow
+// to the decompressed size of the whole index.
 const maxIndexRecordSize = 4 << 20
 
 // scanIndexRecords splits a plain APKINDEX into records, reusing one buffer.
