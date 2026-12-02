@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -81,44 +82,61 @@ func TestInterningSharesPackagesAcrossIndexes(t *testing.T) {
 	}
 }
 
-// Records that differ in any field must not be conflated, even when they share
-// a name and control hash. Dependencies is a field the old six-field guard did
-// not compare; DeepEqual does, which is what keeps interning safe across
-// repository trust boundaries.
+// Records that differ in any byte must not be conflated, even when they share
+// a name and control hash: a crafted index must not be able to donate its
+// dependencies to another repository's package.
 func TestInterningRejectsMismatchedRecords(t *testing.T) {
-	a := &Package{Name: "pkg", Version: "1.0.0-r0", Checksum: []byte("intern-mismatch-test"), Dependencies: []string{"honest-dep"}}
-	b := &Package{Name: "pkg", Version: "1.0.0-r0", Checksum: []byte("intern-mismatch-test"), Dependencies: []string{"honest-dep", "evil-dep"}}
+	a := []byte("C:Q1aW50ZXJuLW1pc21hdGNoLXRlc3Q=\nP:pkg\nV:1.0.0-r0\nD:honest-dep\n")
+	b := []byte("C:Q1aW50ZXJuLW1pc21hdGNoLXRlc3Q=\nP:pkg\nV:1.0.0-r0\nD:honest-dep evil-dep\n")
 
-	canonical := internPackage(a)
-	if canonical != a {
-		t.Fatal("first package should become canonical")
+	canonical, err := internedIndexRecord(a)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// b shares a's name and checksum but differs, so it must not be conflated
-	// with the canonical. Comparing against canonical also keeps a live across
-	// this call, so the mismatch path is exercised rather than a dead-entry miss.
-	if internPackage(b) == canonical {
+	again, err := internedIndexRecord(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != canonical {
+		t.Fatal("identical records were not shared")
+	}
+	other, err := internedIndexRecord(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other == canonical {
 		t.Fatal("record differing only in dependencies was conflated")
 	}
+	if !slices.Equal(other.Dependencies, []string{"honest-dep", "evil-dep"}) {
+		t.Fatalf("got dependencies %q", other.Dependencies)
+	}
+	runtime.KeepAlive(canonical)
 }
 
 // The intern table holds packages weakly, so an interned package must be
-// collectable once no live index references it; a strong table would pin it
-// forever. (The dead map entry lingers until overwritten, which is intended.)
+// collectable once no live index references it, and its entry must then
+// leave the table.
 func TestInterningDoesNotPinPackages(t *testing.T) {
+	record := []byte("P:collectable\nV:1.0.0-r0\nC:Q1aW50ZXJuLWNvbGxlY3QtdGVzdA==\n")
 	var observer weak.Pointer[Package]
 	func() {
-		pkg := internPackage(&Package{
-			Name:     "collectable",
-			Version:  "1.0.0-r0",
-			Checksum: []byte("intern-collect-test"),
-		})
+		pkg, err := internedIndexRecord(record)
+		if err != nil {
+			t.Fatal(err)
+		}
 		observer = weak.Make(pkg)
 	}()
 
+	inTable := func() bool {
+		packageInterner.Lock()
+		defer packageInterner.Unlock()
+		_, ok := packageInterner.m[string(record)]
+		return ok
+	}
 	deadline := time.Now().Add(10 * time.Second)
-	for observer.Value() != nil {
+	for observer.Value() != nil || inTable() {
 		if time.Now().After(deadline) {
-			t.Fatal("interned package was not collected; the table is pinning it")
+			t.Fatalf("interned package collected: %v, entry removed: %v", observer.Value() == nil, !inTable())
 		}
 		runtime.GC()
 		time.Sleep(10 * time.Millisecond)

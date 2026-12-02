@@ -489,7 +489,10 @@ func parseRepositoryIndex(ctx context.Context, u string, keys map[string][]byte,
 	if opts.indexDecompressedMaxSize != 0 {
 		archiveOpts = append(archiveOpts, WithDecompressedMaxSize(opts.indexDecompressedMaxSize))
 	}
-	index, err := IndexFromArchive(io.NopCloser(bytes.NewReader(b[signedOffset:])), archiveOpts...)
+	// Share package payloads with other indexes carrying the same packages.
+	// Only the repository-fetch path interns: index manipulation tooling
+	// building on IndexFromArchive directly keeps exclusive ownership.
+	index, err := indexFromArchive(io.NopCloser(bytes.NewReader(b[signedOffset:])), internedIndexRecord, archiveOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("unable to read convert repository index bytes to index struct: %w", err)
 	}
@@ -500,13 +503,6 @@ func parseRepositoryIndex(ctx context.Context, u string, keys map[string][]byte,
 			return nil, fmt.Errorf("unable to read signature segment of repository index: %w", err)
 		}
 		index.Signature = sigs.Signature
-	}
-
-	// Share package payloads with other indexes carrying the same packages.
-	// Only the repository-fetch path interns: index manipulation tooling
-	// building on IndexFromArchive directly keeps exclusive ownership.
-	for i, pkg := range index.Packages {
-		index.Packages[i] = internPackage(pkg)
 	}
 
 	return index, err

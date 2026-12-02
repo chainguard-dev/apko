@@ -15,7 +15,7 @@
 package apk
 
 import (
-	"reflect"
+	"runtime"
 	"sync"
 	"weak"
 )
@@ -24,55 +24,62 @@ import (
 // share almost all of their packages, and indexes of related repositories
 // carry large common subsets. Interning parsed packages lets all of them
 // share a single Package per distinct package instead of a copy per index.
-// Entries hold weak pointers, so the table itself pins nothing.
+//
+// Packages are interned by the exact text of the index record they were
+// parsed from. A record seen before is not parsed again, and two records
+// share a Package only when they are byte for byte identical, so a crafted
+// index cannot donate any part of its records to another repository's
+// packages. Entries hold weak pointers, so the table pins no Package, and an
+// entry is removed once its Package has been collected.
 //
 // Sharing requires that packages parsed from repository indexes are never
 // mutated; they are treated as immutable everywhere.
 var packageInterner = struct {
 	sync.Mutex
-	m map[internKey]weak.Pointer[Package]
-}{m: map[internKey]weak.Pointer[Package]{}}
+	m map[string]weak.Pointer[Package]
+}{m: map[string]weak.Pointer[Package]{}}
 
-type internKey struct {
-	name     string
-	checksum string
-}
-
-// internPackage returns the canonical *Package for pkg: a previously interned
-// package with an identical record, or pkg itself if none is registered yet.
-// Packages without a checksum are not interned.
-//
-// The {name, checksum} pair only buckets candidates; identity is confirmed
-// with reflect.DeepEqual over the whole package, so two records share a
-// Package only when every field matches. That keeps interning safe across
-// repository trust boundaries - a crafted index cannot donate its
-// dependencies to another repository's package by matching the control hash
-// alone - and cannot silently drop a field the way a hand-written comparison
-// could.
-func internPackage(pkg *Package) *Package {
-	if len(pkg.Checksum) == 0 {
-		return pkg
-	}
-	key := internKey{name: pkg.Name, checksum: string(pkg.Checksum)}
-
+// internedIndexRecord returns the Package for record, one stanza of an
+// APKINDEX as handed out by parsePackageIndex: the live Package parsed from
+// an identical record if there is one, or else a newly parsed Package that
+// later identical records will share.
+func internedIndexRecord(record []byte) (*Package, error) {
 	packageInterner.Lock()
-	defer packageInterner.Unlock()
-
-	if wp, ok := packageInterner.m[key]; ok {
-		if canonical := wp.Value(); canonical != nil {
-			if reflect.DeepEqual(pkg, canonical) {
-				return canonical
-			}
-			// A live but different package holds the bucket (a control-hash
-			// collision or a poisoning attempt): keep both distinct.
-			return pkg
+	wp, ok := packageInterner.m[string(record)]
+	packageInterner.Unlock()
+	if ok {
+		if pkg := wp.Value(); pkg != nil {
+			return pkg, nil
 		}
 	}
 
-	// Weak so the payload is collected once no live index references it. A
-	// dead entry reads back as a miss and is overwritten when its record
-	// recurs; one forms only when a record leaves every live index at once,
-	// rare for largely append-only indexes, so tombstones accumulate slowly.
+	// The Package's strings point into key, so the table key costs no
+	// memory beyond what the Package already holds.
+	key := string(record)
+	pkg, err := parseIndexRecordString(key)
+	if err != nil || pkg.Name == "" {
+		return pkg, err
+	}
+
+	packageInterner.Lock()
+	defer packageInterner.Unlock()
+	if wp, ok := packageInterner.m[key]; ok {
+		// Another parse of the same record may have won the race.
+		if canonical := wp.Value(); canonical != nil {
+			return canonical, nil
+		}
+	}
 	packageInterner.m[key] = weak.Make(pkg)
-	return pkg
+	runtime.AddCleanup(pkg, forgetIndexRecord, key)
+	return pkg, nil
+}
+
+// forgetIndexRecord removes the entry for record once its Package has been
+// collected, unless the record has since been interned again.
+func forgetIndexRecord(record string) {
+	packageInterner.Lock()
+	defer packageInterner.Unlock()
+	if wp, ok := packageInterner.m[record]; ok && wp.Value() == nil {
+		delete(packageInterner.m, record)
+	}
 }
