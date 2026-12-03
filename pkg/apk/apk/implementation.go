@@ -1577,7 +1577,14 @@ func (a *APK) DiscoverKeys(ctx context.Context, repository string) ([]Key, error
 
 func (a *APK) discoverKeys(ctx context.Context, repository string, client *http.Client, retry bool) ([]Key, error) {
 	if a.cache != nil {
-		client = a.cache.client(client, false)
+		// Return 3xx responses from the wrapped client so DiscoverKeys'
+		// redirect policy validates every hop instead of cacheTransport
+		// following redirects internally.
+		noRedirect := *client
+		noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = a.cache.client(&noRedirect, false)
 
 		if retry && !a.cache.offline {
 			rc := retryablehttp.NewClient()

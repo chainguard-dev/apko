@@ -1571,6 +1571,29 @@ func TestInitRuntimeOnlyKeysUsesSharedCache(t *testing.T) {
 	require.Equal(t, "runtime-key.rsa.pub", keys[0].ID)
 	require.EqualValues(t, 1, configReqs.Load())
 	require.EqualValues(t, 1, jwksReqs.Load())
+
+	t.Run("enforces redirect policy through cache transport", func(t *testing.T) {
+		var untrustedCalled atomic.Bool
+		redirectTransport := discoverKeysRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "169.254.169.254" {
+				untrustedCalled.Store(true)
+				return discoveryHTTPResponse(req, http.StatusOK, string(jwksBody), nil), nil
+			}
+			headers := http.Header{"Location": []string{"https://169.254.169.254/latest/meta-data"}}
+			return discoveryHTTPResponse(req, http.StatusFound, "", headers), nil
+		})
+
+		a, err := New(t.Context(),
+			WithFS(apkfs.NewMemFS()),
+			WithTransport(redirectTransport),
+			WithCache(t.TempDir(), false, NewCache(false)),
+		)
+		require.NoError(t, err)
+
+		require.NoError(t, a.InitRuntimeOnlyKeys(t.Context(), repo))
+		require.False(t, untrustedCalled.Load(), "untrusted redirect target must never be contacted")
+		require.Empty(t, a.runtimeKeys)
+	})
 }
 
 // TestInitDBBaseDirectoryPerms covers the base-directory permission check
