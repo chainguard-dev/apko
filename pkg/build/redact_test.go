@@ -101,7 +101,7 @@ func requireNoSecretInSpans(t *testing.T, rec *tracetest.SpanRecorder) {
 	for _, s := range spans {
 		requireNoRedactSecret(t, "span name", s.Name())
 		for _, a := range s.Attributes() {
-			requireNoRedactSecret(t, "span attribute "+string(a.Key), a.Value.Emit())
+			requireNoRedactSecret(t, "span attribute "+string(a.Key), a.Value.String())
 		}
 	}
 }
