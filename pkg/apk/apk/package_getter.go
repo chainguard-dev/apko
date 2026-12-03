@@ -355,7 +355,7 @@ func (d *defaultPackageGetter) fetchPackage(ctx context.Context, pkg FetchablePa
 	case "file":
 		f, err := os.Open(u)
 		if err != nil {
-			return nil, fmt.Errorf("failed to read repository package apk %s: %w", u, err)
+			return nil, fmt.Errorf("failed to read repository package apk %s: %w", redact(u), err)
 		}
 		return f, nil
 	case "https", "http":
@@ -375,11 +375,11 @@ func (d *defaultPackageGetter) fetchPackage(ctx context.Context, pkg FetchablePa
 		rrt := NewRangeRetryTransport(client.Transport)
 		res, err := rrt.RoundTrip(req)
 		if err != nil {
-			return nil, fmt.Errorf("unable to get package apk at %s: %w", u, err)
+			return nil, fmt.Errorf("unable to get package apk at %s: %w", redact(u), err)
 		}
 		if res.StatusCode != http.StatusOK {
 			res.Body.Close()
-			return nil, &httpStatusError{statusCode: res.StatusCode, status: res.Status, url: u}
+			return nil, &httpStatusError{statusCode: res.StatusCode, status: res.Status, url: redact(u)}
 		}
 		return res.Body, nil
 	default:

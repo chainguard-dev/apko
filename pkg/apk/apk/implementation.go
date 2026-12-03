@@ -423,7 +423,7 @@ func (a *APK) InitDB(ctx context.Context, buildRepos ...string) error {
 		}
 
 		if err := a.fetchChainguardKeys(ctx, false, repo); err != nil {
-			return fmt.Errorf("fetching chainguard keys for %s: %w", repo, err)
+			return fmt.Errorf("fetching chainguard keys for %s: %w", redact(repo), err)
 		}
 	}
 
@@ -443,7 +443,7 @@ func (a *APK) InitRuntimeKeys(ctx context.Context, repositories ...string) error
 			continue
 		}
 		if err := a.fetchChainguardKeys(ctx, true, repo); err != nil {
-			return fmt.Errorf("failed to fetch chainguard runtime keys for %s: %w", repo, err)
+			return fmt.Errorf("failed to fetch chainguard runtime keys for %s: %w", redact(repo), err)
 		}
 	}
 	return nil
@@ -469,7 +469,7 @@ func (a *APK) InitRuntimeOnlyKeys(ctx context.Context, repositories ...string) e
 				}
 			}
 		} else {
-			log.Debugf("ignoring non-http(s) runtime-only repository %s", repo)
+			log.Debugf("ignoring non-http(s) runtime-only repository %s", redact(repo))
 			cancel()
 			continue
 		}
@@ -479,7 +479,7 @@ func (a *APK) InitRuntimeOnlyKeys(ctx context.Context, repositories ...string) e
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			log.Warnf("key discovery for runtime-only repository %s failed; continuing build without its discovered keys: %v", repo, err)
+			log.Warnf("key discovery for runtime-only repository %s failed; continuing build without its discovered keys: %v", redact(repo), err)
 		}
 	}
 	return nil
@@ -743,7 +743,7 @@ func (a *APK) InitKeyring(ctx context.Context, keyFiles, extraKeyFiles []string)
 
 	for _, element := range keyFiles {
 		eg.Go(func() error {
-			log.Debugf("installing key %v", element)
+			log.Debugf("installing key %v", redact(element))
 
 			var asURL *url.URL
 			var err error
@@ -755,7 +755,8 @@ func (a *APK) InitKeyring(ctx context.Context, keyFiles, extraKeyFiles []string)
 				asURL, err = url.Parse(string(fileURI(element)))
 			}
 			if err != nil {
-				return fmt.Errorf("failed to parse key as URI: %w", err)
+				// Not %w: url.Parse errors quote the URL, credentials included.
+				return fmt.Errorf("failed to parse key as URI: invalid URL %s", redact(element))
 			}
 
 			var data []byte
@@ -836,7 +837,7 @@ func (a *APK) ResolveWorld(ctx context.Context) (toInstall []*RepositoryPackage,
 		return toInstall, conflicts, fmt.Errorf("error getting repository indexes: %w", err)
 	}
 	// debugging info, if requested
-	log.Debugf("got %d indexes:\n%s", len(indexes), strings.Join(indexNames(indexes), "\n"))
+	log.Debugf("got %d indexes:\n%s", len(indexes), strings.Join(redactRepositories(indexNames(indexes)), "\n"))
 
 	// 2. Get the dependency tree for each package from the world file
 	directPkgs, err := a.GetWorld()
@@ -1177,7 +1178,7 @@ type AlpineKeyFetchError struct {
 }
 
 func (e *AlpineKeyFetchError) Error() string {
-	return fmt.Sprintf("failed to fetch Alpine keys for %s: %v", e.Repository, e.Err)
+	return fmt.Sprintf("failed to fetch Alpine keys for %s: %v", redact(e.Repository), e.Err)
 }
 
 func (e *AlpineKeyFetchError) Unwrap() error {
@@ -1296,15 +1297,15 @@ func FetchKeyBytes(ctx context.Context, client *http.Client, a auth.Authenticato
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch key %s: %w", keyURL, err)
+		return nil, fmt.Errorf("failed to fetch key %s: %w", redact(keyURL), err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to fetch key %s: %s", keyURL, res.Status)
+		return nil, fmt.Errorf("failed to fetch key %s: %s", redact(keyURL), res.Status)
 	}
 	b, err := io.ReadAll(res.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read key %s: %w", keyURL, err)
+		return nil, fmt.Errorf("failed to read key %s: %w", redact(keyURL), err)
 	}
 	return b, nil
 }
@@ -1466,7 +1467,8 @@ func DiscoverKeys(ctx context.Context, client *http.Client, auth auth.Authentica
 	}
 	asURL, err := url.Parse(strings.TrimSuffix(repository, "/") + "/apk-configuration")
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse repository URL: %w", err)
+		// Not %w: url.Parse errors quote the URL, credentials included.
+		return nil, fmt.Errorf("failed to parse repository URL: invalid URL %s", redact(repository))
 	}
 	if _, err := canonicalHTTPOrigin(asURL); err != nil {
 		return nil, fmt.Errorf("invalid repository URL: %w", err)
@@ -1495,7 +1497,7 @@ func DiscoverKeys(ctx context.Context, client *http.Client, auth auth.Authentica
 		break
 
 	default:
-		return nil, fmt.Errorf("chainguard key discovery was unsuccessful for repo %s: %v", repository, discoveryResponse.Status)
+		return nil, fmt.Errorf("chainguard key discovery was unsuccessful for repo %s: %v", redact(repository), discoveryResponse.Status)
 	}
 	// Parse our the JWKS URI
 	var discovery struct {
@@ -1601,13 +1603,13 @@ func (a *APK) fetchChainguardKeys(ctx context.Context, runtime bool, repository 
 	log := clog.FromContext(ctx)
 
 	if !strings.HasPrefix(repository, "https://") && !strings.HasPrefix(repository, "http://") {
-		log.Debugf("ignoring non-http(s) repository %s", repository)
+		log.Debugf("ignoring non-http(s) repository %s", redact(repository))
 		return nil
 	}
 
 	keys, err := a.DiscoverKeys(ctx, repository)
 	if err != nil {
-		log.Debugf("ignoring missing keys for %s: %v", repository, err)
+		log.Debugf("ignoring missing keys for %s: %v", redact(repository), err)
 	}
 
 	for _, key := range keys {
@@ -1754,7 +1756,7 @@ func (a *APK) installPackage(ctx context.Context, pkg *Package, contents Package
 func packageRefs(pkgs []*RepositoryPackage) []string {
 	names := make([]string, len(pkgs))
 	for i, pkg := range pkgs {
-		names[i] = fmt.Sprintf("%s (%s) %s", pkg.Name, pkg.Version, pkg.URL())
+		names[i] = fmt.Sprintf("%s (%s) %s", pkg.Name, pkg.Version, redact(pkg.URL()))
 	}
 	return names
 }

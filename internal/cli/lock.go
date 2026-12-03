@@ -350,7 +350,7 @@ func discoverKeysForLock(ctx context.Context, ic *types.ImageConfiguration, arch
 
 			// Get keys for each architecture
 			for _, arch := range archs {
-				log.Debugf("Discovering Alpine keys for %s (version %s, arch %s)", repo, ver, arch.ToAPK())
+				log.Debugf("Discovering Alpine keys for %s (version %s, arch %s)", apk.RedactRepository(repo), ver, arch.ToAPK())
 				urls := branch.KeysFor(arch.ToAPK(), time.Now())
 				if len(urls) == 0 {
 					log.Debugf("No keys found for arch %s and version %s", arch.ToAPK(), ver)
@@ -376,12 +376,12 @@ func discoverKeysForLock(ctx context.Context, ic *types.ImageConfiguration, arch
 		}
 
 		// Try Chainguard-style key discovery
-		log.Debugf("Attempting Chainguard-style key discovery for %s", repo)
+		log.Debugf("Attempting Chainguard-style key discovery for %s", apk.RedactRepository(repo))
 		keys, err := apk.DiscoverKeys(ctx, client, auth.DefaultAuthenticators, repo, allowedJWKSOrigins...)
 		if err != nil {
-			log.Debugf("Chainguard-style key discovery failed for %s: %v", repo, err)
+			log.Debugf("Chainguard-style key discovery failed for %s: %v", apk.RedactRepository(repo), err)
 		} else if len(keys) > 0 {
-			log.Debugf("Discovered %d Chainguard-style keys for %s", len(keys), repo)
+			log.Debugf("Discovered %d Chainguard-style keys for %s", len(keys), apk.RedactRepository(repo))
 			// For each JWKS key, emit a URL: repository + "/" + path-escaped KeyID
 			repoBase := strings.TrimSuffix(repo, "/")
 			for _, key := range keys {

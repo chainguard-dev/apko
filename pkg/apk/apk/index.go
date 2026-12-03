@@ -84,7 +84,7 @@ var plainHTTPWarned sync.Map
 func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map[string][]byte, arch string, opts *indexOpts) (NamedIndex, error) {
 	u := IndexURL(repoURL, arch)
 
-	ctx, span := otel.Tracer("go-apk").Start(ctx, fmt.Sprintf("indexCache.get(%q)", u))
+	ctx, span := otel.Tracer("go-apk").Start(ctx, fmt.Sprintf("indexCache.get(%q)", redact(u)))
 	defer span.End()
 
 	repoBase := fmt.Sprintf("%s/%s", repoURL, arch)
@@ -93,7 +93,8 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 	if strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "http://") {
 		asURL, err := url.Parse(u)
 		if err != nil {
-			return nil, fmt.Errorf("parsing repo: %w", err)
+			// Not %w: url.Parse errors quote the URL, credentials included.
+			return nil, fmt.Errorf("parsing repo: invalid URL %s", redact(u))
 		}
 		if asURL.Scheme == "http" {
 			// Once per URL: get runs for every resolve, cache hits included.
@@ -559,18 +560,61 @@ func WithIndexDecompressedMaxSize(size int64) IndexOption {
 	}
 }
 
+// redact returns in with the password of any user info replaced, so that it
+// is safe to log or to put in an error. Strings that do not parse as a URL
+// have everything between "://" and the last "@" replaced.
 func redact(in string) string {
 	asURL, err := url.Parse(in)
+	if err != nil && strings.Contains(in, "://") {
+		// Not a local path, so do not reinterpret it as one: that would keep
+		// any user info in the result.
+		return redactUnparsed(in)
+	}
 	if err != nil {
 		// Attempt to parse non-https elements into URI's so they are translated into
 		// file:// URLs allowing them to parse into a url.URL{}
 		asURL, err := url.Parse(string(fileURI(in)))
 		if err != nil {
-			return in
+			return redactUnparsed(in)
 		}
 
 		return asURL.Redacted()
 	}
 
 	return asURL.Redacted()
+}
+
+// redactUnparsed strips user info from a string that url.Parse rejected. It
+// replaces everything between "://" and the last "@", so it can over-redact
+// when the path contains "@". It must not stop at the first "/", "?" or "#":
+// those can appear in an unescaped password, which is why url.Parse failed.
+func redactUnparsed(in string) string {
+	scheme, rest, ok := strings.Cut(in, "://")
+	if !ok {
+		return in
+	}
+	_, host, ok := strings.CutLast(rest, "@")
+	if !ok {
+		return in
+	}
+	return scheme + "://xxxxx@" + host
+}
+
+// RedactRepository returns a repository entry, in either the "url" or the
+// "@tag url" form, with any credentials in the URL redacted, so that it is safe
+// to log or to put in an error.
+func RedactRepository(repo string) string {
+	if tag, rawURL, ok := strings.Cut(repo, " "); ok && strings.HasPrefix(tag, "@") {
+		return tag + " " + redact(rawURL)
+	}
+	return redact(repo)
+}
+
+// redactRepositories applies RedactRepository to each entry of repos.
+func redactRepositories(repos []string) []string {
+	out := make([]string, len(repos))
+	for i, repo := range repos {
+		out[i] = RedactRepository(repo)
+	}
+	return out
 }
