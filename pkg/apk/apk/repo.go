@@ -385,12 +385,7 @@ func (p *PkgResolver) Extend(ctx context.Context, indexes ...NamedIndex) *PkgRes
 // mapPackages indexes the packages of indexes by name and provided name, and
 // by each of their install-if triggers.
 func mapPackages(indexes []NamedIndex) (nameMap, installIfMap map[string][]*repositoryPackage) {
-	numPackages := 0
-	for _, index := range indexes {
-		numPackages += index.Count()
-	}
-
-	nameMap = make(map[string][]*repositoryPackage, numPackages)
+	nameMap = map[string][]*repositoryPackage{}
 	installIfMap = map[string][]*repositoryPackage{}
 
 	// create a map of every package by name and version to its RepositoryPackage
