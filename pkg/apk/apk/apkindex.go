@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"text/template"
 	"time"
+
+	"github.com/klauspost/compress/gzip"
 
 	"chainguard.dev/apko/pkg/limitio"
 )
@@ -96,6 +97,21 @@ func splitRepeatedField(val string) []string {
 // ParsePackageIndex parses a plain (uncompressed) APKINDEX file. It returns an
 // ApkIndex struct
 func ParsePackageIndex(apkIndexUnpacked io.Reader) ([]*Package, error) {
+	return parsePackageIndex(apkIndexUnpacked, parseIndexRecord)
+}
+
+// parsePackageIndex splits a plain APKINDEX into its stanzas and turns each
+// into a Package with parse. A record handed to parse is the text of one
+// stanza with each line terminated by "\n" (line endings are normalized by
+// the scanner) and is only valid until parse returns. Stanzas that name no
+// package are dropped, as is a final stanza not followed by a blank line,
+// though its fields are still checked. A stanza larger than
+// maxIndexRecordSize fails the parse.
+func parsePackageIndex(apkIndexUnpacked io.Reader, parse func(record []byte) (*Package, error)) ([]*Package, error) {
+	return parsePackageIndexMax(apkIndexUnpacked, maxIndexRecordSize, parse)
+}
+
+func parsePackageIndexMax(apkIndexUnpacked io.Reader, maxRecord int, parse func(record []byte) (*Package, error)) ([]*Package, error) {
 	if closer, ok := apkIndexUnpacked.(io.Closer); ok {
 		defer closer.Close()
 	}
@@ -117,17 +133,23 @@ func ParsePackageIndex(apkIndexUnpacked io.Reader) ([]*Package, error) {
 	meg := 1024 * 1024
 	indexScanner.Buffer(buf, meg)
 
-	pkg := &Package{}
+	var record []byte
 	linenr := 1
 
 	packages := []*Package{}
 	for indexScanner.Scan() {
-		line := indexScanner.Text()
+		line := indexScanner.Bytes()
 		if len(line) == 0 {
-			if pkg.Name != "" {
-				packages = append(packages, pkg)
+			if len(record) != 0 {
+				pkg, err := parse(record)
+				if err != nil {
+					return nil, err
+				}
+				if pkg.Name != "" {
+					packages = append(packages, pkg)
+				}
+				record = record[:0]
 			}
-			pkg = &Package{}
 			continue
 		}
 
@@ -135,64 +157,96 @@ func ParsePackageIndex(apkIndexUnpacked io.Reader) ([]*Package, error) {
 			return nil, fmt.Errorf("cannot parse line %d: expected len >= 2, saw %q", linenr, line)
 		}
 
-		if line[1:2] != ":" {
+		if line[1] != ':' {
 			return nil, fmt.Errorf("cannot parse line %d: expected \":\" not found", linenr)
 		}
 
-		token := line[:1]
-		val := line[2:]
+		if len(record)+len(line)+1 > maxRecord {
+			return nil, fmt.Errorf("APKINDEX record exceeds %d bytes", maxRecord)
+		}
 
-		switch token {
-		case "P":
+		record = append(record, line...)
+		record = append(record, '\n')
+		linenr++
+	}
+	// Fields of the stanza in progress are checked before reporting a read
+	// error, since a bad field would have been reported as soon as its line
+	// was read.
+	if len(record) != 0 {
+		if _, err := parseIndexRecord(record); err != nil {
+			return nil, err
+		}
+	}
+	return packages, indexScanner.Err()
+}
+
+// parseIndexRecord parses one stanza of an APKINDEX into a Package.
+func parseIndexRecord(record []byte) (*Package, error) {
+	return parseIndexRecordString(string(record))
+}
+
+// parseIndexRecordString parses one stanza of an APKINDEX, as described for
+// parsePackageIndex, into a Package. Callers pre-validate that every line
+// starts with "<key>:" (len >= 2 and line[1] == ':'). The Package's strings
+// are substrings of record, so they share its memory.
+func parseIndexRecordString(record string) (*Package, error) {
+	pkg := &Package{}
+	for len(record) != 0 {
+		var line string
+		line, record, _ = strings.Cut(record, "\n")
+
+		val := line[2:]
+		switch line[0] {
+		case 'P':
 			pkg.Name = val
-		case "V":
+		case 'V':
 			pkg.Version = val
-		case "A":
+		case 'A':
 			pkg.Arch = val
-		case "L":
+		case 'L':
 			pkg.License = val
-		case "T":
+		case 'T':
 			pkg.Description = val
-		case "o":
+		case 'o':
 			pkg.Origin = val
-		case "m":
+		case 'm':
 			pkg.Maintainer = val
-		case "U":
+		case 'U':
 			pkg.URL = val
-		case "D":
+		case 'D':
 			pkg.Dependencies = splitRepeatedField(val)
-		case "p":
+		case 'p':
 			pkg.Provides = splitRepeatedField(val)
-		case "c":
+		case 'c':
 			pkg.RepoCommit = val
-		case "t":
+		case 't':
 			i, err := strconv.ParseInt(val, 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("cannot parse build time %s: %w", val, err)
 			}
 			pkg.BuildDate = i
 			pkg.BuildTime = time.Unix(i, 0).UTC()
-		case "i":
+		case 'i':
 			pkg.InstallIf = splitRepeatedField(val)
-		case "S":
+		case 'S':
 			size, err := strconv.ParseUint(val, 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("cannot parse size field %s: %w", val, err)
 			}
 			pkg.Size = size
-		case "I":
+		case 'I':
 			installedSize, err := strconv.ParseUint(val, 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("cannot parse installed size field %s: %w", val, err)
 			}
 			pkg.InstalledSize = installedSize
-		case "k":
+		case 'k':
 			priority, err := strconv.ParseUint(val, 10, 64)
 			if err != nil {
 				return nil, fmt.Errorf("cannot parse provider priority field %s: %w", val, err)
 			}
 			pkg.ProviderPriority = priority
-		case "C":
+		case 'C':
 			// Handle SHA1 checksums:
 			if strings.HasPrefix(val, "Q1") {
 				checksum, err := base64.StdEncoding.DecodeString(val[2:])
@@ -202,11 +256,8 @@ func ParsePackageIndex(apkIndexUnpacked io.Reader) ([]*Package, error) {
 				pkg.Checksum = checksum
 			}
 		}
-
-		linenr++
 	}
-
-	return packages, indexScanner.Err()
+	return pkg, nil
 }
 
 // IndexFromArchiveOption configures IndexFromArchive behavior.
@@ -227,6 +278,12 @@ func WithDecompressedMaxSize(size int64) IndexFromArchiveOption {
 // IndexFromArchive parses an APKINDEX archive. Options can be used to configure
 // size limits to protect against gzip bombs.
 func IndexFromArchive(archive io.ReadCloser, opts ...IndexFromArchiveOption) (*APKIndex, error) {
+	return indexFromArchive(archive, parseIndexRecord, opts...)
+}
+
+// indexFromArchive is IndexFromArchive with parse turning each record of the
+// APKINDEX member into a Package, as for parsePackageIndex.
+func indexFromArchive(archive io.ReadCloser, parse func(record []byte) (*Package, error), opts ...IndexFromArchiveOption) (*APKIndex, error) {
 	o := &indexFromArchiveOpts{}
 	for _, opt := range opts {
 		opt(o)
@@ -255,7 +312,7 @@ func IndexFromArchive(archive io.ReadCloser, opts ...IndexFromArchiveOption) (*A
 
 		switch hdr.Name {
 		case apkIndexFilename:
-			apkindex.Packages, err = ParsePackageIndex(io.NopCloser(tarReader))
+			apkindex.Packages, err = parsePackageIndex(io.NopCloser(tarReader), parse)
 			if err != nil {
 				return nil, err
 			}

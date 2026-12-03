@@ -310,3 +310,58 @@ func TestMultipleKeys(t *testing.T) {
 		assert.Greater(len(apkIndex.Signature), 0, "Signature missing")
 	})
 }
+
+// Fields are parsed a stanza at a time, so a bad field must fail the parse
+// wherever its stanza ends, including a final stanza with no blank line after
+// it, which is not otherwise returned.
+func TestParsePackageIndexStanzaBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		index   string
+		want    []string
+		wantErr bool
+	}{
+		{name: "crlf and repeated blank lines", index: "P:a\r\nV:1\r\n\r\n\r\n\nP:b\nV:2\n\n", want: []string{"a", "b"}},
+		{name: "later field wins", index: "P:a\nP:b\nV:1\n\n", want: []string{"b"}},
+		{name: "unnamed stanza dropped", index: "V:1\n\nP:a\n\n", want: []string{"a"}},
+		{name: "unterminated stanza dropped", index: "P:a\n\nP:b\n", want: []string{"a"}},
+		{name: "bad field in terminated stanza", index: "P:a\nt:x\n\n", wantErr: true},
+		{name: "bad field in unterminated stanza", index: "P:a\n\nP:b\nt:x\n", wantErr: true},
+		{name: "bad field before an overlong line", index: "P:a\nt:x\nT:" + strings.Repeat("x", 2<<20) + "\n\n", wantErr: true},
+		{name: "short line", index: "P:a\nX\n\n", wantErr: true},
+		{name: "missing colon", index: "P:a\nV=1\n\n", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			packages, err := ParsePackageIndex(strings.NewReader(tc.index))
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Nil(t, packages)
+				return
+			}
+			require.NoError(t, err)
+			var names []string
+			for _, pkg := range packages {
+				names = append(names, pkg.Name)
+			}
+			require.Equal(t, tc.want, names)
+		})
+	}
+}
+
+func TestParsePackageIndexBoundsRecord(t *testing.T) {
+	stanza := "P:a\nV:1\n"
+	record := stanza + "\n"
+
+	pkgs, err := parsePackageIndexMax(strings.NewReader(record+record), len(stanza), parseIndexRecord)
+	require.NoError(t, err)
+	require.Len(t, pkgs, 2)
+
+	pkgs, err = parsePackageIndexMax(strings.NewReader(record+"P:b\nV:1\nX:y\n\n"), len(stanza), parseIndexRecord)
+	require.ErrorContains(t, err, "record exceeds")
+	require.Nil(t, pkgs)
+
+	// An unterminated stanza of ignored lines must also hit the cap.
+	pkgs, err = parsePackageIndexMax(strings.NewReader("X:1234\nX:5678\n"), len(stanza), parseIndexRecord)
+	require.ErrorContains(t, err, "record exceeds")
+	require.Nil(t, pkgs)
+}
