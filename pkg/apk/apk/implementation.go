@@ -462,7 +462,7 @@ func (a *APK) InitRuntimeOnlyKeys(ctx context.Context, repositories ...string) e
 			err = a.fetchAlpineKeysWithClient(repoCtx, true, a.runtimeOnlyKeyClient, ver)
 		} else if strings.HasPrefix(repo, "https://") || strings.HasPrefix(repo, "http://") {
 			var keys []Key
-			keys, err = DiscoverKeys(repoCtx, a.runtimeOnlyKeyClient, a.auth, repo, a.jwksAllowedOrigins...)
+			keys, err = a.discoverKeys(repoCtx, repo, a.runtimeOnlyKeyClient, false)
 			if err == nil {
 				for _, key := range keys {
 					a.addRuntimeKey(key)
@@ -1572,11 +1572,14 @@ func DiscoverKeys(ctx context.Context, client *http.Client, auth auth.Authentica
 }
 
 func (a *APK) DiscoverKeys(ctx context.Context, repository string) ([]Key, error) {
-	client := a.client
+	return a.discoverKeys(ctx, repository, a.client, true)
+}
+
+func (a *APK) discoverKeys(ctx context.Context, repository string, client *http.Client, retry bool) ([]Key, error) {
 	if a.cache != nil {
 		client = a.cache.client(client, false)
 
-		if !a.cache.offline {
+		if retry && !a.cache.offline {
 			rc := retryablehttp.NewClient()
 			rc.HTTPClient = client
 			rc.Logger = clog.FromContext(ctx)

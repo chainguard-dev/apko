@@ -32,6 +32,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
@@ -1514,6 +1515,62 @@ func TestDiscoverKeysDoesNotForwardCredentialsAcrossRedirect(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.Empty(t, mirrorAuth, "repository credentials must not be forwarded to an explicitly trusted mirror")
+}
+
+func TestInitRuntimeOnlyKeysUsesSharedCache(t *testing.T) {
+	const repo = "https://runtime.example/repo"
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	jwksBody, err := json.Marshal(jose.JSONWebKeySet{
+		Keys: []jose.JSONWebKey{{Key: &rsaKey.PublicKey, KeyID: "runtime-key"}},
+	})
+	require.NoError(t, err)
+
+	var configReqs, jwksReqs atomic.Int32
+	transport := discoverKeysRoundTripper(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.String() {
+		case repo + "/apk-configuration":
+			configReqs.Add(1)
+			return discoveryHTTPResponse(req, http.StatusOK, `{"jwks_uri":"https://keys.example/jwks"}`, nil), nil
+		case "https://keys.example/jwks":
+			jwksReqs.Add(1)
+			return discoveryHTTPResponse(req, http.StatusOK, string(jwksBody), nil), nil
+		default:
+			return nil, fmt.Errorf("unexpected request to %s", req.URL)
+		}
+	})
+
+	shared := NewCache(false)
+	cacheDir := t.TempDir()
+
+	a1, err := New(t.Context(),
+		WithFS(apkfs.NewMemFS()),
+		WithTransport(transport),
+		WithCache(cacheDir, false, shared),
+		WithJWKSAllowedOrigins("https://keys.example", "https://other.example"),
+	)
+	require.NoError(t, err)
+	require.NoError(t, a1.InitRuntimeOnlyKeys(t.Context(), repo))
+	require.Contains(t, a1.runtimeKeys, "runtime-key.rsa.pub")
+	require.EqualValues(t, 1, configReqs.Load())
+	require.EqualValues(t, 1, jwksReqs.Load())
+
+	a2, err := New(t.Context(),
+		WithFS(apkfs.NewMemFS()),
+		WithTransport(transport),
+		WithCache(cacheDir, false, shared),
+		WithJWKSAllowedOrigins("https://other.example", "https://keys.example"),
+	)
+	require.NoError(t, err)
+	require.NoError(t, a2.InitRuntimeOnlyKeys(t.Context(), repo))
+	require.Equal(t, a1.runtimeKeys["runtime-key.rsa.pub"], a2.runtimeKeys["runtime-key.rsa.pub"])
+
+	keys, err := a2.DiscoverKeys(t.Context(), repo)
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	require.Equal(t, "runtime-key.rsa.pub", keys[0].ID)
+	require.EqualValues(t, 1, configReqs.Load())
+	require.EqualValues(t, 1, jwksReqs.Load())
 }
 
 // TestInitDBBaseDirectoryPerms covers the base-directory permission check
