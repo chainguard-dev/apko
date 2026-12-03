@@ -105,10 +105,10 @@ func (r *rangeRetryReader) reset(oerr error) (*http.Response, error) {
 		}
 	} else if resp.StatusCode != http.StatusPartialContent {
 		if r.progress != 0 {
-			return resp, fmt.Errorf("retrying %w: %s %s (Range: %s): unexpected status code: %d", oerr, req.Method, req.URL.String(), req.Header.Get("Range"), resp.StatusCode)
+			return resp, fmt.Errorf("retrying %w: %s %s (Range: %s): unexpected status code: %d", oerr, req.Method, req.URL.Redacted(), req.Header.Get("Range"), resp.StatusCode)
 		}
 
-		return resp, fmt.Errorf("%s %s: unexpected status code: %d", req.Method, req.URL.String(), resp.StatusCode)
+		return resp, fmt.Errorf("%s %s: unexpected status code: %d", req.Method, req.URL.Redacted(), resp.StatusCode)
 	}
 
 	r.body = resp.Body

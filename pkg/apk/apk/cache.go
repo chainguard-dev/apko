@@ -276,7 +276,7 @@ func (t *cacheTransport) RoundTrip(request *http.Request) (*http.Response, error
 				return nil, fmt.Errorf("failed to read %q in offline cache: %w", cacheFile, err)
 			}
 
-			_, span := otel.Tracer("go-apk").Start(ctx, fmt.Sprintf("Request(%q)", request.URL.String()))
+			_, span := otel.Tracer("go-apk").Start(ctx, fmt.Sprintf("Request(%q)", request.URL.Redacted()))
 			defer span.End()
 
 			// We don't cache the response for these because they get cached later in cachePackage.
@@ -606,6 +606,10 @@ func cachePathFromURL(root string, u url.URL) (string, error) {
 	// the last two levels are what we append. For example https://example.com/foo/bar/x86_64/baz.apk
 	// means we want to append x86_64/baz.apk to our cache root
 	u2 := u
+	// Leave credentials out of the cache path: it is a directory name on disk
+	// and shows up in logs and errors. Header-based auth already shares cache
+	// entries across credentials the same way.
+	u2.User = nil
 	u2.ForceQuery = false
 	u2.RawFragment = ""
 	u2.RawQuery = ""

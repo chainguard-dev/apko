@@ -54,7 +54,8 @@ func (c Client) GetRemoteIndex(ctx context.Context, apkRepo, arch string) (*apk.
 
 	u, err := url.Parse(indexURL)
 	if err != nil {
-		return nil, fmt.Errorf("parsing %q: %w", indexURL, err)
+		// Not %w: url.Parse errors quote the URL, credentials included.
+		return nil, fmt.Errorf("parsing index URL %s: invalid URL", apk.RedactRepository(indexURL))
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)

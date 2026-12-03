@@ -15,6 +15,7 @@
 package types
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"runtime"
@@ -24,33 +25,79 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
+// Parse errors are reported without the URL, and without url.Parse's own
+// error, which quotes the URL and so any credentials in it.
+var (
+	errInvalidRepositoryURL = errors.New("parsing repository URL: invalid URL")
+	errInvalidKeyURL        = errors.New("parsing public key URL: invalid URL")
+)
+
 func processRepositoryURLs(repositories []string) error {
 	for idx, repo := range repositories {
-		parts := strings.Split(repo, " ")
-		switch len(parts) {
-		case 2:
-			tag := parts[0]
-			rawURL := parts[1]
-			if !strings.HasPrefix(tag, "@") || len(tag) <= 1 {
-				return fmt.Errorf("invalid tag format in repository: %s (expected @tag format)", tag)
-			}
-			parsed, err := url.Parse(rawURL)
-			if err != nil {
-				return fmt.Errorf("parsing repository URL: %w", err)
-			}
-			repositories[idx] = tag + " " + parsed.Redacted()
-		case 1:
-			rawURL := repo
-			parsed, err := url.Parse(rawURL)
-			if err != nil {
-				return fmt.Errorf("parsing repository URL: %w", err)
-			}
-			repositories[idx] = parsed.Redacted()
-		default:
-			return fmt.Errorf("invalid repository format: %s (expected either 'url' or '@tag url')", repo)
+		redacted, err := redactRepository(repo)
+		if err != nil {
+			return err
 		}
+		repositories[idx] = redacted
 	}
 	return nil
+}
+
+// redactRepository returns a repository entry, in either the "url" or the
+// "@tag url" form, with any credentials in the URL redacted.
+func redactRepository(repo string) (string, error) {
+	parts := strings.Split(repo, " ")
+	switch len(parts) {
+	case 2:
+		tag := parts[0]
+		rawURL := parts[1]
+		if !strings.HasPrefix(tag, "@") || len(tag) <= 1 {
+			return "", fmt.Errorf("invalid tag format in repository: %s (expected @tag format)", tag)
+		}
+		parsed, err := url.Parse(rawURL)
+		if err != nil {
+			return "", errInvalidRepositoryURL
+		}
+		return tag + " " + parsed.Redacted(), nil
+	case 1:
+		parsed, err := url.Parse(repo)
+		if err != nil {
+			return "", errInvalidRepositoryURL
+		}
+		return parsed.Redacted(), nil
+	default:
+		return "", fmt.Errorf("invalid repository format: %s (expected either 'url' or '@tag url')", repo)
+	}
+}
+
+// redactedRepositories returns a copy of repositories that is safe to log.
+// Entries that cannot be parsed are replaced, because they may still hold
+// credentials.
+func redactedRepositories(repositories []string) []string {
+	out := make([]string, len(repositories))
+	for i, repo := range repositories {
+		redacted, err := redactRepository(repo)
+		if err != nil {
+			redacted = "<unparseable repository>"
+		}
+		out[i] = redacted
+	}
+	return out
+}
+
+// redactedKeyring returns a copy of keyring that is safe to log. Entries that
+// cannot be parsed are replaced, because they may still hold credentials.
+func redactedKeyring(keyring []string) []string {
+	out := make([]string, len(keyring))
+	for i, key := range keyring {
+		parsed, err := url.Parse(key)
+		if err != nil {
+			out[i] = "<unparseable keyring entry>"
+			continue
+		}
+		out[i] = parsed.Redacted()
+	}
+	return out
 }
 
 type User struct {
@@ -160,7 +207,7 @@ func (i ImageContents) MarshalYAML() (any, error) {
 		rawURL := key
 		parsed, err := url.Parse(rawURL)
 		if err != nil {
-			return nil, fmt.Errorf("parsing public key URL: %w", err)
+			return nil, errInvalidKeyURL
 		}
 		ri.Keyring[idx] = parsed.Redacted()
 	}

@@ -308,10 +308,10 @@ func (ic *ImageConfiguration) Summarize(ctx context.Context) {
 
 	log.Infof("image configuration:")
 	log.Infof("  contents:")
-	log.Infof("    build repositories: %v", ic.Contents.BuildRepositories)
-	log.Infof("    runtime repositories: %v", ic.Contents.RuntimeOnlyRepositories)
-	log.Infof("    repositories: %v", ic.Contents.Repositories)
-	log.Infof("    keyring:      %v", ic.Contents.Keyring)
+	log.Infof("    build repositories: %v", redactedRepositories(ic.Contents.BuildRepositories))
+	log.Infof("    runtime repositories: %v", redactedRepositories(ic.Contents.RuntimeOnlyRepositories))
+	log.Infof("    repositories: %v", redactedRepositories(ic.Contents.Repositories))
+	log.Infof("    keyring:      %v", redactedKeyring(ic.Contents.Keyring))
 	log.Infof("    packages:     %v", ic.Contents.Packages)
 	if ic.Entrypoint.Type != "" || ic.Entrypoint.Command != "" || len(ic.Entrypoint.Services) != 0 {
 		log.Infof("  entrypoint:")

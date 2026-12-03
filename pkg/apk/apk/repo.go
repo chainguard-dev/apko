@@ -106,7 +106,7 @@ func (a *APK) SetRepositories(ctx context.Context, repos []string) error {
 	ctx, span := otel.Tracer("go-apk").Start(ctx, "SetRepositories")
 	defer span.End()
 
-	clog.DebugContextf(ctx, "setting apk repositories: %v", repos)
+	clog.DebugContextf(ctx, "setting apk repositories: %v", redactRepositories(repos))
 
 	if err := a.writeRepositories(repos); err != nil {
 		return err
@@ -126,7 +126,7 @@ func (a *APK) WriteRuntimeRepositories(ctx context.Context, repos []string) erro
 	ctx, span := otel.Tracer("go-apk").Start(ctx, "WriteRuntimeRepositories")
 	defer span.End()
 
-	clog.DebugContextf(ctx, "writing runtime apk repositories: %v", repos)
+	clog.DebugContextf(ctx, "writing runtime apk repositories: %v", redactRepositories(repos))
 	return a.writeRepositories(repos)
 }
 
