@@ -952,6 +952,7 @@ func TestResolverPackageNameVersionPin(t *testing.T) {
 		{"name=1.2.3@community", "name", "1.2.3", versionEqual, "community"},
 		{"name=1.2.3@edge-main", "name", "1.2.3", versionEqual, "edge-main"},
 		{"so:libfoo.so.6=6", "so:libfoo.so.6", "0.6", versionEqual, ""},
+		{"so:libfoo.so.6=6@foo-r1", "so:libfoo.so.6", "6", versionEqual, "foo-r1"},
 		{"so:libfoo.so.6=1.0-r3", "so:libfoo.so.6", "1.0-r3", versionEqual, ""},
 	}
 
