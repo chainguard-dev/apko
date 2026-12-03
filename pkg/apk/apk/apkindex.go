@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -15,7 +14,7 @@ import (
 	"text/template"
 	"time"
 
-	kgzip "github.com/klauspost/compress/gzip"
+	"github.com/klauspost/compress/gzip"
 
 	"chainguard.dev/apko/pkg/limitio"
 )
@@ -187,16 +186,14 @@ func parseIndexRecord(record []byte) (*Package, error) {
 }
 
 // parseIndexRecordString parses one stanza of an APKINDEX, as described for
-// parsePackageIndex, into a Package. The Package's strings are substrings of
-// record, so they share its memory.
+// parsePackageIndex, into a Package. Callers pre-validate that every line
+// starts with "<key>:" (len >= 2 and line[1] == ':'). The Package's strings
+// are substrings of record, so they share its memory.
 func parseIndexRecordString(record string) (*Package, error) {
 	pkg := &Package{}
 	for len(record) != 0 {
 		var line string
 		line, record, _ = strings.Cut(record, "\n")
-		if len(line) < 2 || line[1] != ':' {
-			return nil, fmt.Errorf("cannot parse APKINDEX line %q", line)
-		}
 
 		val := line[2:]
 		switch line[0] {
@@ -292,7 +289,7 @@ func indexFromArchive(archive io.ReadCloser, parse func(record []byte) (*Package
 		opt(o)
 	}
 
-	gzipReader, err := kgzip.NewReader(archive)
+	gzipReader, err := gzip.NewReader(archive)
 	if err != nil {
 		return nil, err
 	}

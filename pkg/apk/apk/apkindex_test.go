@@ -328,6 +328,8 @@ func TestParsePackageIndexStanzaBoundaries(t *testing.T) {
 		{name: "bad field in terminated stanza", index: "P:a\nt:x\n\n", wantErr: true},
 		{name: "bad field in unterminated stanza", index: "P:a\n\nP:b\nt:x\n", wantErr: true},
 		{name: "bad field before an overlong line", index: "P:a\nt:x\nT:" + strings.Repeat("x", 2<<20) + "\n\n", wantErr: true},
+		{name: "short line", index: "P:a\nX\n\n", wantErr: true},
+		{name: "missing colon", index: "P:a\nV=1\n\n", wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			packages, err := ParsePackageIndex(strings.NewReader(tc.index))

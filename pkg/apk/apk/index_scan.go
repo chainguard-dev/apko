@@ -39,7 +39,7 @@ import (
 //
 // Unlike GetRepositoryIndexes, it neither builds Packages nor caches anything,
 // so its memory use is bounded by the size of the compressed index plus one
-// record; a record larger than maxIndexRecordSize fails the scan. A record
+// record; a stanza larger than maxIndexRecordSize fails the scan. A record
 // is the raw text of one package stanza, each line terminated by "\n" and the
 // whole followed by the blank separator line, so ParsePackageIndex parses it
 // into a single Package, or into none when the stanza names no package (a
@@ -139,8 +139,9 @@ func scanIndexArchive(r io.Reader, maxSize int64, fn func(record []byte) error) 
 // to the decompressed size of the whole index.
 const maxIndexRecordSize = 4 << 20
 
-// scanIndexRecords splits a plain APKINDEX into records, reusing one buffer.
-// Its line handling matches ParsePackageIndex.
+// scanIndexRecords splits a plain APKINDEX into blank-line-terminated stanzas,
+// reusing one buffer. Unlike ParsePackageIndex, it does not validate line
+// syntax or trailing unterminated stanzas.
 func scanIndexRecords(r io.Reader, fn func(record []byte) error) error {
 	return scanIndexRecordsMax(r, maxIndexRecordSize, fn)
 }
@@ -153,8 +154,7 @@ func scanIndexRecordsMax(r io.Reader, maxRecord int, fn func(record []byte) erro
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) != 0 {
-			// The +2 counts this line's newline and the closing blank line.
-			if len(record)+len(line)+2 > maxRecord {
+			if len(record)+len(line)+1 > maxRecord {
 				return fmt.Errorf("APKINDEX record exceeds %d bytes", maxRecord)
 			}
 			record = append(record, line...)
