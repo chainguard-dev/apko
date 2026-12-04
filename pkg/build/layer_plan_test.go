@@ -18,6 +18,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha1" //nolint:gosec // APK per-file checksums are SHA-1
 	"crypto/sha256"
 	"encoding/hex"
@@ -433,4 +434,295 @@ func TestPlanLayersNeedsLayeredTar(t *testing.T) {
 	if _, _, err := newContext(t, reportSHA256, build.WithFormat("erofs")).PlanLayers(ctx); err == nil {
 		t.Error("erofs build: got = nil, wanted an error")
 	}
+}
+
+// failAfterWriter succeeds until limit bytes have been written, then returns err.
+type failAfterWriter struct {
+	limit   int
+	written int
+	err     error
+}
+
+func (f *failAfterWriter) Write(p []byte) (int, error) {
+	if f.written >= f.limit {
+		return 0, f.err
+	}
+	rem := f.limit - f.written
+	if len(p) <= rem {
+		f.written += len(p)
+		return len(p), nil
+	}
+	f.written += rem
+	return rem, f.err
+}
+
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return len(p) - 1, nil
+}
+
+// cancelAfterBytesWriter forwards writes to w and calls cancel synchronously
+// once at least threshold bytes have been written.
+type cancelAfterBytesWriter struct {
+	w         io.Writer
+	threshold int
+	written   int
+	cancel    context.CancelFunc
+	cancelled bool
+}
+
+func (c *cancelAfterBytesWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.written += n
+	if !c.cancelled && c.written >= c.threshold {
+		c.cancelled = true
+		c.cancel()
+	}
+	return n, err
+}
+
+// TestRenderWithTarTee checks that WithTarTee receives the exact uncompressed
+// tar bytes (including trailing EOF blocks and matching DiffID) while leaving
+// the compressed output and digests identical to calling Render with no options.
+func TestRenderWithTarTee(t *testing.T) {
+	plans, content := planLayers(t, newContext(t, reportSHA256))
+	eofBlocks := make([]byte, 1024)
+
+	for i, p := range plans {
+		wantCompressed, wantDigests := render(t, p, content)
+
+		var gotCompressed, gotTar bytes.Buffer
+		gotDigests, err := p.Render(t.Context(), content, &gotCompressed, build.WithTarTee(&gotTar))
+		if err != nil {
+			t.Fatalf("layer %d: Render with tar tee: %v", i, err)
+		}
+		if *gotDigests != *wantDigests {
+			t.Errorf("layer %d: digests = %+v, want %+v", i, *gotDigests, *wantDigests)
+		}
+		if !bytes.Equal(gotCompressed.Bytes(), wantCompressed) {
+			t.Errorf("layer %d: compressed bytes differed with WithTarTee", i)
+		}
+
+		zr, err := gzip.NewReader(bytes.NewReader(gotCompressed.Bytes()))
+		if err != nil {
+			t.Fatalf("layer %d: gzip.NewReader: %v", i, err)
+		}
+		wantTar, err := io.ReadAll(zr)
+		if closeErr := zr.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatalf("layer %d: gunzipping layer: %v", i, err)
+		}
+		if !bytes.Equal(gotTar.Bytes(), wantTar) {
+			t.Errorf("layer %d: tee tar bytes (%d bytes) differ from gunzipped output (%d bytes)", i, gotTar.Len(), len(wantTar))
+		}
+		if gotTar.Len() < len(eofBlocks) || gotTar.Len()%512 != 0 || !bytes.Equal(gotTar.Bytes()[gotTar.Len()-len(eofBlocks):], eofBlocks) {
+			t.Errorf("layer %d: tee tar (%d bytes) missing trailing 1024-byte EOF zero blocks", i, gotTar.Len())
+		}
+		if gotDiffID := sha256Of(gotTar.Bytes()); gotDiffID != gotDigests.DiffID.String() {
+			t.Errorf("layer %d: sha256(tee) = %s, want DiffID %s", i, gotDiffID, gotDigests.DiffID)
+		}
+
+		// WithTarTee(nil) and nil RenderOption are no-ops.
+		var nilTeeCompressed bytes.Buffer
+		nilTeeDigests, err := p.Render(t.Context(), content, &nilTeeCompressed, nil, build.WithTarTee(nil))
+		if err != nil {
+			t.Fatalf("layer %d: Render with nil tar tee: %v", i, err)
+		}
+		if *nilTeeDigests != *wantDigests || !bytes.Equal(nilTeeCompressed.Bytes(), wantCompressed) {
+			t.Errorf("layer %d: Render with nil tar tee differed from default", i)
+		}
+
+		// Repeated WithTarTee: last non-nil writer wins.
+		var firstTee, secondTee bytes.Buffer
+		if _, err := p.Render(t.Context(), content, io.Discard, build.WithTarTee(&firstTee), build.WithTarTee(&secondTee)); err != nil {
+			t.Fatalf("layer %d: Render with repeated tar tee: %v", i, err)
+		}
+		if firstTee.Len() != 0 {
+			t.Errorf("layer %d: superseded tee writer received %d bytes, want 0", i, firstTee.Len())
+		}
+		if !bytes.Equal(secondTee.Bytes(), wantTar) {
+			t.Errorf("layer %d: winning tee writer received %d bytes, want %d", i, secondTee.Len(), len(wantTar))
+		}
+
+		// A trailing WithTarTee(nil) is a no-op and keeps the earlier writer.
+		var keptTee bytes.Buffer
+		if _, err := p.Render(t.Context(), content, io.Discard, build.WithTarTee(&keptTee), build.WithTarTee(nil)); err != nil {
+			t.Fatalf("layer %d: Render with trailing nil tar tee: %v", i, err)
+		}
+		if !bytes.Equal(keptTee.Bytes(), wantTar) {
+			t.Errorf("layer %d: kept tee writer received %d bytes, want %d", i, keptTee.Len(), len(wantTar))
+		}
+	}
+}
+
+// TestRenderWithTarTeeErrors checks that errors returned by the tee writer,
+// compressed output writer, or context cancellation fail Render cleanly
+// without writing trailing tar EOF blocks or hanging.
+func TestRenderWithTarTeeErrors(t *testing.T) {
+	plans, content := planLayers(t, newContext(t, reportSHA256))
+	p := plans[0]
+
+	var fullTar bytes.Buffer
+	if _, err := p.Render(t.Context(), content, io.Discard, build.WithTarTee(&fullTar)); err != nil {
+		t.Fatal(err)
+	}
+	if fullTar.Len() <= 1024 {
+		t.Fatalf("expected layer tar larger than 1024 bytes, got %d", fullTar.Len())
+	}
+
+	errTee := errors.New("tee write failed")
+
+	t.Run("during write", func(t *testing.T) {
+		fw := &failAfterWriter{limit: 512, err: errTee}
+		_, err := p.Render(t.Context(), content, io.Discard, build.WithTarTee(fw))
+		if !errors.Is(err, errTee) {
+			t.Errorf("Render error = %v, want %v", err, errTee)
+		}
+	})
+
+	t.Run("during close", func(t *testing.T) {
+		// Allow every entry header and payload through; fail during tar.Writer.Close
+		// when the trailing EOF zero blocks are written.
+		fw := &failAfterWriter{limit: fullTar.Len() - 512, err: errTee}
+		_, err := p.Render(t.Context(), content, io.Discard, build.WithTarTee(fw))
+		if !errors.Is(err, errTee) {
+			t.Errorf("Render error = %v, want %v", err, errTee)
+		}
+	})
+
+	t.Run("short write", func(t *testing.T) {
+		_, err := p.Render(t.Context(), content, io.Discard, build.WithTarTee(shortWriter{}))
+		if !errors.Is(err, io.ErrShortWrite) {
+			t.Errorf("Render error = %v, want %v", err, io.ErrShortWrite)
+		}
+	})
+
+	t.Run("compressed output error", func(t *testing.T) {
+		errOut := errors.New("compressed output failed")
+		var tee bytes.Buffer
+		fw := &failAfterWriter{limit: 10, err: errOut}
+		_, err := p.Render(t.Context(), content, fw, build.WithTarTee(&tee))
+		if !errors.Is(err, errOut) {
+			t.Errorf("Render error = %v, want %v", err, errOut)
+		}
+	})
+
+	t.Run("streaming pipe", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		type result struct {
+			entries int
+			err     error
+		}
+		ch := make(chan result, 1)
+		go func() {
+			defer pr.Close()
+			tr := tar.NewReader(pr)
+			n := 0
+			for {
+				_, err := tr.Next()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					ch <- result{err: err}
+					return
+				}
+				n++
+			}
+			// Drain to pipe EOF; archive/tar.Reader already consumed both EOF blocks.
+			_, err := io.Copy(io.Discard, pr)
+			ch <- result{entries: n, err: err}
+		}()
+
+		_, err := p.Render(t.Context(), content, io.Discard, build.WithTarTee(pw))
+		pw.Close()
+		res := <-ch
+		if err != nil {
+			t.Fatalf("Render error: %v", err)
+		}
+		if res.err != nil {
+			t.Fatalf("reader error: %v", res.err)
+		}
+		if res.entries != len(p.Entries()) {
+			t.Errorf("read %d entries from pipe, want %d", res.entries, len(p.Entries()))
+		}
+	})
+
+	t.Run("streaming pipe early abort", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		errAbort := errors.New("verification failed")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			tr := tar.NewReader(pr)
+			_, _ = tr.Next()
+			pr.CloseWithError(errAbort)
+		}()
+
+		_, err := p.Render(t.Context(), content, io.Discard, build.WithTarTee(pw))
+		pw.Close()
+		<-done
+		if !errors.Is(err, errAbort) {
+			t.Errorf("Render error = %v, want %v", err, errAbort)
+		}
+	})
+
+	t.Run("context canceled mid-render", func(t *testing.T) {
+		entries := p.Entries()
+		if len(entries) < 2 || entries[0].Header.Size != 0 {
+			t.Fatalf("need at least 2 entries with a non-content first entry")
+		}
+		var firstEntry bytes.Buffer
+		if err := tar.NewWriter(&firstEntry).WriteHeader(&entries[0].Header); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		pr, pw := io.Pipe()
+		renderDone := make(chan struct{})
+		consumerErr := make(chan error, 1)
+		go func() {
+			defer pr.Close()
+			tr := tar.NewReader(pr)
+			if _, err := tr.Next(); err != nil {
+				consumerErr <- err
+				return
+			}
+			// Stop reading once ctx is canceled; Render must abort without writing
+			// trailing tar EOF blocks or blocking on pw.
+			<-ctx.Done()
+			<-renderDone
+			_, err := tr.Next()
+			consumerErr <- err
+		}()
+
+		var recorded bytes.Buffer
+		tee := &cancelAfterBytesWriter{
+			w:         io.MultiWriter(&recorded, pw),
+			threshold: firstEntry.Len(),
+			cancel:    cancel,
+		}
+		_, err := p.Render(ctx, content, io.Discard, build.WithTarTee(tee))
+		pw.CloseWithError(err)
+		close(renderDone)
+		cerr := <-consumerErr
+
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Render error = %v, want %v", err, context.Canceled)
+		}
+		if !bytes.Equal(recorded.Bytes(), firstEntry.Bytes()) {
+			t.Errorf("tee received %d bytes, want %d bytes (first entry only, no trailing EOF blocks)", recorded.Len(), firstEntry.Len())
+		}
+		if !errors.Is(cerr, context.Canceled) {
+			t.Errorf("consumer error = %v, want %v (must not see clean tar EOF)", cerr, context.Canceled)
+		}
+	})
 }
