@@ -148,17 +148,14 @@ type renderConfig struct {
 	tarTee io.Writer
 }
 
-// WithTarTee tees the uncompressed tar stream written by Render (headers,
-// file payloads, padding, and trailing EOF blocks) to w alongside gzip
-// compression. A nil writer is a no-op; if WithTarTee is passed multiple
-// times, the last non-nil writer wins. Any write error from w fails Render.
-// Render does not close w.
+// WithTarTee tees Render's uncompressed tar stream to w alongside gzip
+// compression without closing w. A nil writer is a no-op, the last non-nil
+// writer wins, and any write error fails Render.
 //
-// Render writes to w synchronously on Render's goroutine, while Render's
-// compressed output writer may be written concurrently by compression
-// workers. Callers streaming through an io.Pipe must drain the read end
-// concurrently and abort on failure with CloseWithError so Render does not
-// block.
+// Render writes to w synchronously on Render's goroutine while compression
+// workers write to Render's compressed output concurrently. Callers streaming
+// through an io.Pipe must drain the read end concurrently and abort on failure
+// with CloseWithError so Render does not block.
 func WithTarTee(w io.Writer) RenderOption {
 	return func(cfg *renderConfig) {
 		if w != nil {

@@ -696,10 +696,14 @@ func TestRenderWithTarTeeErrors(t *testing.T) {
 				consumerErr <- err
 				return
 			}
-			// Stop reading once ctx is canceled; Render must abort without writing
-			// trailing tar EOF blocks or blocking on pw.
+			// Stop reading on cancel; unblock pw on timeout so a regression fails fast.
 			<-ctx.Done()
-			<-renderDone
+			select {
+			case <-renderDone:
+			case <-time.After(5 * time.Second):
+				pr.CloseWithError(errors.New("Render blocked writing after context cancellation"))
+				<-renderDone
+			}
 			_, err := tr.Next()
 			consumerErr <- err
 		}()

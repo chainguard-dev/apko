@@ -190,8 +190,9 @@ type layerStream struct {
 // count) and buffered otherwise. When tarTee is non-nil, the uncompressed
 // tar stream is also written to tarTee. finish flushes and closes the
 // writers, even after an error, and returns the digests; a second call
-// returns errStreamFinished. abort releases the compression and buffering
-// resources without writing tar EOF blocks to out or tarTee.
+// returns errStreamFinished. abort skips tar EOF blocks and buffer flushes
+// while still closing pgzip (which still writes a gzip trailer to out) and
+// returning any pooled buffer.
 func newLayerStream(out io.Writer, compressed bool, workers int, tarTee io.Writer) (*layerStream, error) {
 	diffid := sha256.New()
 
@@ -233,9 +234,8 @@ func newLayerStream(out io.Writer, compressed bool, workers int, tarTee io.Write
 		}
 		done = true
 
-		// Every close runs even after an earlier one fails: a live pgzip
-		// writer is a running pipeline, so skipping its Close would leak
-		// the goroutines it is waiting on.
+		// Always close pgzip so its worker goroutines exit; abort skips
+		// tar EOF blocks and buffer flushes.
 		var rerr error
 		fail := func(err error) {
 			if rerr == nil {
