@@ -45,7 +45,9 @@ import (
 // Setting APKO_PROVIDER_FIXTURE_DIR writes each case's index, world and
 // apko's result to that directory, so the same fixtures can be replayed
 // against apk-tools (see hack/apk-provider-selection.sh). Cases where
-// apk-tools 2.14.10 resolves differently say so; all others match.
+// apk-tools resolves differently say so; all others match. The differences
+// were recorded with apk-tools 2.14.13, the version in the image that script
+// pins.
 
 type providerFixture struct {
 	// Version of the libfoo-alt origin; libfoo is always 2.0-r4.
@@ -149,13 +151,20 @@ func TestProviderSelectionMelangeShapes(t *testing.T) {
 		want:    []string{"bar", "libfoo-alt"},
 	}, {
 		// With no priority on either, apko prefers the higher build.
-		// apk-tools prefers the lowest repository instead; here it happens to
-		// pick the same package (see the unrelated-version case below, where
-		// it doesn't).
+		// apk-tools doesn't break the tie on build version; here it happens
+		// to pick the same package (see the next case, where it doesn't).
 		name:    "so-no-priority-higher-build",
 		fixture: providerFixture{},
 		world:   []string{"bar"},
 		want:    []string{"bar", "libfoo"},
+	}, {
+		// The same tie with the alternative on the higher build: apko follows
+		// the build and picks the alternative. apk-tools still installs
+		// libfoo.
+		name:    "so-no-priority-alt-higher-build",
+		fixture: providerFixture{altVersion: "2.0-r9"},
+		world:   []string{"bar"},
+		want:    []string{"bar", "libfoo-alt"},
 	}, {
 		// pc: carries each package's own version: 2.0-r4 beats 2.0-r0 before
 		// priority is consulted. libfoo-dev's own so: dependency still goes
@@ -214,12 +223,22 @@ func TestProviderSelectionMelangeShapes(t *testing.T) {
 		wantErr: "pc:libfoo>=3.0",
 	}, {
 		// Unversioned provide, no priority: ties through priority, and then
-		// the higher build (the reference) wins in apko. apk-tools never
-		// auto-selects a priority-less unversioned provider.
+		// the higher build (the reference) wins in apko. apk-tools installs
+		// the same packages, but because it never auto-selects a
+		// priority-less unversioned provider (see
+		// only-provider-unversioned-without-priority).
 		name:    "pc-unversioned-provide-without-priority",
 		fixture: providerFixture{altUnversionedDevProvides: true},
 		world:   []string{"bar-dev"},
 		want:    []string{"bar-dev", "libfoo", "libfoo-dev"},
+	}, {
+		// The same with the alternative on the higher build: apko follows the
+		// build and picks the alternative. apk-tools still won't auto-select
+		// it and installs libfoo and libfoo-dev.
+		name:    "pc-unversioned-provide-without-priority-alt-higher-build",
+		fixture: providerFixture{altVersion: "2.0-r9", altUnversionedDevProvides: true},
+		world:   []string{"bar-dev"},
+		want:    []string{"bar-dev", "libfoo-alt", "libfoo-alt-dev"},
 	}, {
 		// The only provider is unversioned and has no priority. apko picks it;
 		// apk-tools refuses to auto-select it.
