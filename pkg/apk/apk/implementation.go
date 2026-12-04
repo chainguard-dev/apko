@@ -1577,9 +1577,8 @@ func (a *APK) DiscoverKeys(ctx context.Context, repository string) ([]Key, error
 
 func (a *APK) discoverKeys(ctx context.Context, repository string, client *http.Client, retry bool) ([]Key, error) {
 	if a.cache != nil {
-		// Return 3xx responses from the wrapped client so DiscoverKeys'
-		// redirect policy validates every hop instead of cacheTransport
-		// following redirects internally.
+		// Return 3xx responses from the wrapped client so cacheTransport does
+		// not follow redirects before DiscoverKeys' redirect policy sees them.
 		noRedirect := *client
 		noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -1593,13 +1592,15 @@ func (a *APK) discoverKeys(ctx context.Context, repository string, client *http.
 			client = rc.StandardClient()
 		}
 
-		origins := slices.Clone(a.jwksAllowedOrigins)
-		slices.Sort(origins)
-		cacheKey := strings.Join(append([]string{repository}, origins...), "\x00")
-		keys, _, err := a.cache.shared.discoverKeys.Do(cacheKey, func() ([]Key, error) {
-			return DiscoverKeys(ctx, client, a.auth, repository, a.jwksAllowedOrigins...)
-		})
-		return keys, err
+		if a.cache.shared != nil && a.cache.shared.discoverKeys != nil {
+			origins := slices.Clone(a.jwksAllowedOrigins)
+			slices.Sort(origins)
+			cacheKey := strings.Join(append([]string{repository}, origins...), "\x00")
+			keys, _, err := a.cache.shared.discoverKeys.Do(cacheKey, func() ([]Key, error) {
+				return DiscoverKeys(ctx, client, a.auth, repository, a.jwksAllowedOrigins...)
+			})
+			return keys, err
+		}
 	}
 
 	return DiscoverKeys(ctx, client, a.auth, repository, a.jwksAllowedOrigins...)
