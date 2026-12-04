@@ -129,7 +129,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 // written and compression is deferred to layer.compress(). workers is ignored
 // unless compressed is set.
 func newLayerWriter(out *os.File, compressed bool, workers int) (*layerWriter, error) {
-	ls, err := newLayerStream(out, compressed, workers)
+	ls, err := newLayerStream(out, compressed, workers, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -182,14 +182,18 @@ var errStreamFinished = errors.New("layer stream already finished")
 type layerStream struct {
 	tw     *tar.Writer
 	finish func() (LayerDigests, error)
+	abort  func()
 }
 
 // newLayerStream starts a layer's tar on out, gzipped with workers pgzip
 // workers when compressed is set (the output is the same for any worker
-// count) and buffered otherwise. finish flushes and closes the writers,
-// even after an error, and returns the digests; a second call returns
-// errStreamFinished.
-func newLayerStream(out io.Writer, compressed bool, workers int) (*layerStream, error) {
+// count) and buffered otherwise. When tarTee is non-nil, the uncompressed
+// tar stream is also written to tarTee. finish flushes and closes the
+// writers, even after an error, and returns the digests; a second call
+// returns errStreamFinished. abort skips tar EOF blocks and buffer flushes
+// while still closing pgzip (which still writes a gzip trailer to out) and
+// returning any pooled buffer.
+func newLayerStream(out io.Writer, compressed bool, workers int, tarTee io.Writer) (*layerStream, error) {
 	diffid := sha256.New()
 
 	// The modes differ only in what sits between the tar writer and out.
@@ -215,59 +219,72 @@ func newLayerStream(out io.Writer, compressed bool, workers int) (*layerStream, 
 		dst = buf
 	}
 
-	w := tar.NewWriter(io.MultiWriter(diffid, dst))
+	var twDst io.Writer
+	if tarTee != nil {
+		twDst = io.MultiWriter(diffid, dst, tarTee)
+	} else {
+		twDst = io.MultiWriter(diffid, dst)
+	}
+	w := tar.NewWriter(twDst)
 
 	done := false
-	return &layerStream{
-		tw: w,
-		finish: func() (LayerDigests, error) {
-			if done {
-				return LayerDigests{}, errStreamFinished
-			}
-			done = true
+	closeStream := func(writeEOF bool) (LayerDigests, error) {
+		if done {
+			return LayerDigests{}, errStreamFinished
+		}
+		done = true
 
-			// Every close runs even after an earlier one fails: a live pgzip
-			// writer is a running pipeline, so skipping its Close would leak
-			// the goroutines it is waiting on.
-			var rerr error
-			fail := func(err error) {
-				if rerr == nil {
-					rerr = err
-				}
+		// Always close pgzip so its worker goroutines exit; abort skips
+		// tar EOF blocks and buffer flushes.
+		var rerr error
+		fail := func(err error) {
+			if rerr == nil {
+				rerr = err
 			}
+		}
+		if writeEOF {
 			if err := w.Close(); err != nil {
 				fail(fmt.Errorf("closing tar writer: %w", err))
 			}
-			if gzw != nil {
-				if err := gzw.Close(); err != nil {
-					fail(fmt.Errorf("closing gzip writer: %w", err))
-				}
+		}
+		if gzw != nil {
+			if err := gzw.Close(); err != nil {
+				fail(fmt.Errorf("closing gzip writer: %w", err))
 			}
-			if buf != nil {
+		}
+		if buf != nil {
+			if writeEOF {
 				if err := buf.Flush(); err != nil {
 					fail(fmt.Errorf("flushing layer: %w", err))
 				}
-				bufioPool.Put(buf)
 			}
-			if rerr != nil {
-				return LayerDigests{}, rerr
-			}
+			buf.Reset(nil)
+			bufioPool.Put(buf)
+		}
+		if !writeEOF || rerr != nil {
+			return LayerDigests{}, rerr
+		}
 
-			d := LayerDigests{
-				DiffID: v1.Hash{
-					Algorithm: "sha256",
-					Hex:       hex.EncodeToString(diffid.Sum(make([]byte, 0, diffid.Size()))),
-				},
+		d := LayerDigests{
+			DiffID: v1.Hash{
+				Algorithm: "sha256",
+				Hex:       hex.EncodeToString(diffid.Sum(make([]byte, 0, diffid.Size()))),
+			},
+		}
+		if compressed {
+			d.Digest = v1.Hash{
+				Algorithm: "sha256",
+				Hex:       hex.EncodeToString(digest.Sum(make([]byte, 0, digest.Size()))),
 			}
-			if compressed {
-				d.Digest = v1.Hash{
-					Algorithm: "sha256",
-					Hex:       hex.EncodeToString(digest.Sum(make([]byte, 0, digest.Size()))),
-				}
-				d.Size = cw.n
-			}
-			return d, nil
-		},
+			d.Size = cw.n
+		}
+		return d, nil
+	}
+
+	return &layerStream{
+		tw:     w,
+		finish: func() (LayerDigests, error) { return closeStream(true) },
+		abort:  func() { _, _ = closeStream(false) },
 	}, nil
 }
 

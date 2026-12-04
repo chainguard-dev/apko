@@ -141,18 +141,48 @@ func (c *LayerContent) open(e *PlanEntry) (io.ReadCloser, error) {
 	return f, nil
 }
 
+// RenderOption configures LayerPlan.Render.
+type RenderOption func(*renderConfig)
+
+type renderConfig struct {
+	tarTee io.Writer
+}
+
+// WithTarTee tees Render's uncompressed tar stream to w alongside gzip
+// compression without closing w. A nil writer is a no-op, the last non-nil
+// writer wins, and any write error fails Render.
+//
+// Render writes to w synchronously on Render's goroutine while compression
+// workers write to Render's compressed output concurrently. Callers streaming
+// through an io.Pipe must drain the read end concurrently and abort on failure
+// with CloseWithError so Render does not block.
+func WithTarTee(w io.Writer) RenderOption {
+	return func(cfg *renderConfig) {
+		if w != nil {
+			cfg.tarTee = w
+		}
+	}
+}
+
 // Render writes p's layer to w as a gzipped tar archive, reading content
 // from c, and returns its digests. If it returns an error, what it wrote
-// to w is not a valid layer and should be discarded.
-func (p *LayerPlan) Render(ctx context.Context, c *LayerContent, w io.Writer) (*LayerDigests, error) {
+// to w (and any writer passed via WithTarTee) is not a valid layer and
+// should be discarded.
+func (p *LayerPlan) Render(ctx context.Context, c *LayerContent, w io.Writer, opts ...RenderOption) (*LayerDigests, error) {
+	var cfg renderConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	// With the same compression settings, pgzip produces the same output
 	// regardless of worker count, matching BuildLayers.
-	ls, err := newLayerStream(w, true, pgzipThreads)
+	ls, err := newLayerStream(w, true, pgzipThreads, cfg.tarTee)
 	if err != nil {
 		return nil, err
 	}
 	if err := p.writeEntries(ctx, ls.tw, c); err != nil {
-		_, _ = ls.finish()
+		ls.abort()
 		return nil, err
 	}
 	d, err := ls.finish()
