@@ -462,7 +462,7 @@ func (a *APK) InitRuntimeOnlyKeys(ctx context.Context, repositories ...string) e
 			err = a.fetchAlpineKeysWithClient(repoCtx, true, a.runtimeOnlyKeyClient, ver)
 		} else if strings.HasPrefix(repo, "https://") || strings.HasPrefix(repo, "http://") {
 			var keys []Key
-			keys, err = DiscoverKeys(repoCtx, a.runtimeOnlyKeyClient, a.auth, repo, a.jwksAllowedOrigins...)
+			keys, err = a.discoverKeys(repoCtx, repo, a.runtimeOnlyKeyClient, false)
 			if err == nil {
 				for _, key := range keys {
 					a.addRuntimeKey(key)
@@ -1572,24 +1572,35 @@ func DiscoverKeys(ctx context.Context, client *http.Client, auth auth.Authentica
 }
 
 func (a *APK) DiscoverKeys(ctx context.Context, repository string) ([]Key, error) {
-	client := a.client
-	if a.cache != nil {
-		client = a.cache.client(client, false)
+	return a.discoverKeys(ctx, repository, a.client, true)
+}
 
-		if !a.cache.offline {
+func (a *APK) discoverKeys(ctx context.Context, repository string, client *http.Client, retry bool) ([]Key, error) {
+	if a.cache != nil {
+		// Return 3xx responses from the wrapped client so cacheTransport does
+		// not follow redirects before DiscoverKeys' redirect policy sees them.
+		noRedirect := *client
+		noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = a.cache.client(&noRedirect, false)
+
+		if retry && !a.cache.offline {
 			rc := retryablehttp.NewClient()
 			rc.HTTPClient = client
 			rc.Logger = clog.FromContext(ctx)
 			client = rc.StandardClient()
 		}
 
-		origins := slices.Clone(a.jwksAllowedOrigins)
-		slices.Sort(origins)
-		cacheKey := strings.Join(append([]string{repository}, origins...), "\x00")
-		keys, _, err := a.cache.shared.discoverKeys.Do(cacheKey, func() ([]Key, error) {
-			return DiscoverKeys(ctx, client, a.auth, repository, a.jwksAllowedOrigins...)
-		})
-		return keys, err
+		if a.cache.shared != nil && a.cache.shared.discoverKeys != nil {
+			origins := slices.Clone(a.jwksAllowedOrigins)
+			slices.Sort(origins)
+			cacheKey := strings.Join(append([]string{repository}, origins...), "\x00")
+			keys, _, err := a.cache.shared.discoverKeys.Do(cacheKey, func() ([]Key, error) {
+				return DiscoverKeys(ctx, client, a.auth, repository, a.jwksAllowedOrigins...)
+			})
+			return keys, err
+		}
 	}
 
 	return DiscoverKeys(ctx, client, a.auth, repository, a.jwksAllowedOrigins...)
