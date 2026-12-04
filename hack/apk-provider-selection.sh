@@ -9,21 +9,29 @@
 #
 # Usage: hack/apk-provider-selection.sh [image]
 #
-# The image defaults to cgr.dev/chainguard/wolfi-base:latest and must have
-# apk-tools. Requires go and docker.
+# The image must have apk-tools. It defaults to a wolfi-base pinned by digest
+# (apk-tools 2.14.13), so the recorded differences in the test file stay in
+# step with the apk-tools that produced them; pass another image to compare
+# against a different apk-tools. Requires go and docker.
+#
+# If a test fails, its fixtures are still written, so the comparison still
+# prints and the script then exits with the test's status.
 
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." &>/dev/null && pwd)"
-image="${1:-cgr.dev/chainguard/wolfi-base:latest}"
+# apk-tools 2.14.13
+default_image="cgr.dev/chainguard/wolfi-base@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54"
+image="${1:-${default_image}}"
 out="${repo_root}/_output/provider-selection"
 
 rm -rf "${out}"
 mkdir -p "${out}"
 
+test_status=0
 APKO_PROVIDER_FIXTURE_DIR="${out}" go test -C "${repo_root}" ./pkg/apk/apk/ \
 	-run 'TestProviderSelectionMelangeShapes|TestVersionedConstraintOnUnversionedProvide' \
-	-count=1 >/dev/null
+	-count=1 >&2 || test_status=$?
 
 cat >"${out}/replay.sh" <<'EOF'
 #!/bin/sh
@@ -45,7 +53,8 @@ for dir in /work/*/; do
 		$(cat "${dir}/world") >"${tmp}/log" 2>&1; then
 		sed -n 's/^([0-9]*\/[0-9]*) Installing \([^ ]*\) .*/\1/p' "${tmp}/log" | sort >"${dir}/apk.result"
 	else
-		{ printf 'ERROR: '; grep -v '^fetch\|^WARNING' "${tmp}/log" | tr '\n' ' '; echo; } >"${dir}/apk.result"
+		# apk's own messages already start with "ERROR: ".
+		{ grep -v '^fetch\|^WARNING' "${tmp}/log" | tr '\n' ' '; echo; } >"${dir}/apk.result"
 	fi
 	cp "${tmp}/log" "${dir}/apk.log"
 done
@@ -67,3 +76,5 @@ for dir in "${out}"/*/; do
 	printf '%s [%s]\n  world: %s\n  apko:  %s\n  apk:   %s\n\n' \
 		"${name}" "${marker}" "$(tr '\n' ' ' <"${dir}/world")" "${apko_result}" "${apk_result}"
 done
+
+exit "${test_status}"
