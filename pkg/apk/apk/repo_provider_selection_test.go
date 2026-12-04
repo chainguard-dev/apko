@@ -44,8 +44,8 @@ import (
 //
 // Setting APKO_PROVIDER_FIXTURE_DIR writes each case's index, world and
 // apko's result to that directory, so the same fixtures can be replayed
-// against apk-tools. Cases where apk-tools 2.14.10 resolves differently say
-// so; all others match.
+// against apk-tools (see hack/apk-provider-selection.sh). Cases where
+// apk-tools 2.14.10 resolves differently say so; all others match.
 
 type providerFixture struct {
 	// Version of the libfoo-alt origin; libfoo is always 2.0-r4.
