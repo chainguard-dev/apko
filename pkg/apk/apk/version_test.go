@@ -937,6 +937,10 @@ func TestResolverPackageNameVersionPin(t *testing.T) {
 		{"agetty", "agetty", "", versionAny, ""},
 		{"foo-dev", "foo-dev", "", versionAny, ""},
 		{"name@edge", "name", "", versionAny, "edge"},
+		{"name@edge123", "name", "", versionAny, "edge123"},
+		{"name@edge-main", "name", "", versionAny, "edge-main"},
+		{"name@edge_main", "name", "", versionAny, "edge_main"},
+		{"name@edge.main", "name", "", versionAny, "edge.main"},
 		{"name=1.2.3", "name", "1.2.3", versionEqual, ""},
 		{"name>1.2.3", "name", "1.2.3", versionGreater, ""},
 		{"name<1.2.3", "name", "1.2.3", versionLess, ""},
@@ -946,7 +950,9 @@ func TestResolverPackageNameVersionPin(t *testing.T) {
 		{"name=~1.2.3", "name", "1.2.3", versionTilde, ""},
 		{"name@edge=1.2.3", "name@edge=1.2.3", "", versionAny, ""}, // wrong order, so just returns the whole thing
 		{"name=1.2.3@community", "name", "1.2.3", versionEqual, "community"},
+		{"name=1.2.3@edge-main", "name", "1.2.3", versionEqual, "edge-main"},
 		{"so:libfoo.so.6=6", "so:libfoo.so.6", "0.6", versionEqual, ""},
+		{"so:libfoo.so.6=6@foo-r1", "so:libfoo.so.6", "6", versionEqual, "foo-r1"},
 		{"so:libfoo.so.6=1.0-r3", "so:libfoo.so.6", "1.0-r3", versionEqual, ""},
 	}
 
