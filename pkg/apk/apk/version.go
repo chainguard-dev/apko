@@ -68,7 +68,11 @@ const (
 )
 
 type Version struct {
-	numbers          []int
+	numbers []int
+	// paddedNumbers holds the digits of each entry in numbers as written. It is
+	// only set when a number after the first has a leading zero, because those
+	// compare as strings (like apk-tools and the Gentoo spec do).
+	paddedNumbers    []string
 	letter           rune
 	preSuffix        packageVersionPreModifier
 	preSuffixNumber  int
@@ -97,6 +101,7 @@ func ParseVersion(version string) (Version, error) {
 	numbers = append(numbers, num)
 
 	// get any other version numbers
+	var paddedNumbers []string
 	if actuals[2] != "" {
 		subparts := strings.Split(actuals[2], ".")
 		for i, s := range subparts {
@@ -108,6 +113,9 @@ func ParseVersion(version string) (Version, error) {
 				return Version{}, fmt.Errorf("invalid version %s, part %d is not number: %w", version, i, err)
 			}
 			numbers = append(numbers, num)
+			if s[0] == '0' && paddedNumbers == nil {
+				paddedNumbers = append([]string{actuals[1]}, subparts[1:]...)
+			}
 		}
 	}
 	var letter rune
@@ -174,6 +182,7 @@ func ParseVersion(version string) (Version, error) {
 	}
 	return Version{
 		numbers:          numbers,
+		paddedNumbers:    paddedNumbers,
 		letter:           letter,
 		preSuffix:        preSuffix,
 		preSuffixNumber:  preSuffixNumber,
@@ -192,6 +201,17 @@ const (
 // CompareVersions compares versions based on https://dev.gentoo.org/~ulm/pms/head/pms.html#x1-250003.2
 func CompareVersions(actual, required Version) int {
 	for i := 0; i < len(actual.numbers) && i < len(required.numbers); i++ {
+		if i > 0 {
+			// Like apk-tools, a number after the first with a leading zero
+			// compares as a string, so 4.5 > 4.09 and 8.2.0015 < 8.2.002.
+			a, b := actual.numberString(i), required.numberString(i)
+			if a[0] == '0' || b[0] == '0' {
+				if c := strings.Compare(a, b); c != equal {
+					return c
+				}
+				continue
+			}
+		}
 		if actual.numbers[i] > required.numbers[i] {
 			return greater
 		}
@@ -266,6 +286,14 @@ func CompareVersions(actual, required Version) int {
 		return less
 	}
 	return equal
+}
+
+// numberString returns the i-th version number as written in the version.
+func (v Version) numberString(i int) string {
+	if v.paddedNumbers != nil {
+		return v.paddedNumbers[i]
+	}
+	return strconv.Itoa(v.numbers[i])
 }
 
 // includesVersion returns true if the actual version is a strict subset of the required version
