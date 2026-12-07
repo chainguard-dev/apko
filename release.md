@@ -4,29 +4,31 @@
 
 Apko uses an automated release process via GitHub Actions. Releases are handled by the [`Release` action](https://github.com/chainguard-dev/apko/actions/workflows/release.yaml).
 
-### Scheduled releases
+### Tag-driven releases
 
-The release workflow runs automatically every Monday at 00:00 UTC. It will:
-1. Check if there have been any changes since the last release
-2. Automatically bump the patch version if changes are detected
-3. Create a new tag and release with generated release notes
-4. Build and attach release artifacts using GoReleaser
+A release is cut when a version tag (`vX.Y.Z`) is pushed. Tags are pushed by
+mono's publish. The tag push starts the workflow, which re-runs itself on `main`
+so release artifacts are signed as `release.yaml@refs/heads/main`. The workflow
+does not create tags.
 
 ### Manual releases
 
-To trigger a release manually:
+To build a release for a tag that has no release yet, for example after a failed
+run:
 
 1. Go to the [Release workflow](https://github.com/chainguard-dev/apko/actions/workflows/release.yaml)
 2. Click **"Run workflow"**
-3. Select the branch (usually `main`)
-4. Click **"Run workflow"**
+3. Select the `main` branch
+4. Enter the tag, for example `v1.2.3`
+5. Click **"Run workflow"**
 
-The workflow will automatically determine if a release is needed and create one if there have been changes since the last release.
+The tag must already exist and be on `main`. If a failed run left a draft
+release for the tag, delete the draft first. Releases are immutable, so a tag
+that already has a published release cannot be rebuilt.
 
 ### Monitor the release automation
 
 The release job takes 20 to 30 minutes to execute and will:
-- Create a new patch version tag
 - Generate release notes
 - Build and sign release artifacts with Cosign
 - Publish the release to GitHub
@@ -47,7 +49,7 @@ When you cut a release of Apko, particularly when it's to update a vulnerable de
 Occasionally there are large or breaking changes to Apko that we want to highlight with a new minor release.
 A minor release should be cut shortly after a breaking change is made, so that regular patch releases don't release breaking changes.
 
-The process for cutting a release is exactly the same as above, except that you should pick a new minor version.
+The process for cutting a release is exactly the same as above, except that the tag is a new minor version.
 
 For example, if the latest version is `v0.11.5`, create a minor release `v0.12.0`.
 
