@@ -299,6 +299,11 @@ func (bc *Context) buildImage(ctx context.Context) ([]apk.InstalledDiff, error) 
 		// Index for loop to make golang-ci happy.
 		// See https://stackoverflow.com/questions/62446118/implicit-memory-aliasing-in-for-loop
 		for index := range basePkgs {
+			// blockExcluded writes one record for the base's !name
+			// entries and the image's own.
+			if basePkgs[index].Name == excludedPackage {
+				continue
+			}
 			_, err := bc.apk.AddInstalledPackage(&basePkgs[index].Package, basePkgs[index].Files)
 			if err != nil {
 				return nil, err

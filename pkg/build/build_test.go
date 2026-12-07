@@ -458,6 +458,97 @@ func TestBuildImageFromTooOldResolvedFile(t *testing.T) {
 		err.Error())
 }
 
+// TestBuildImageOnExcludingBase checks that an image built on a base whose
+// package list has a !name entry keeps the base's exclusion, with its own
+// exclusions, in a single .apko-excluded record.
+func TestBuildImageOnExcludingBase(t *testing.T) {
+	ctx := context.Background()
+	arch := types.ParseArchitecture("amd64")
+	contents := types.ImageContents{
+		Keyring:      []string{filepath.Join("testdata", "melange.rsa.pub")},
+		Repositories: []string{filepath.Join("testdata", "packages")},
+	}
+
+	// Build the base with !custom-ca-certs-1 and keep its installed
+	// database as the base image's APKINDEX.
+	baseContents := contents
+	baseContents.Packages = []string{"pretend-baselayout", "!custom-ca-certs-1"}
+	baseFS := fs.NewMemFS()
+	base, err := build.New(ctx, baseFS, withIsolatedDirs(t,
+		build.WithImageConfiguration(types.ImageConfiguration{Contents: baseContents}),
+		build.WithArch(arch))...)
+	require.NoError(t, err)
+	require.NoError(t, base.BuildImage(ctx))
+	installed, err := baseFS.ReadFile("usr/lib/apk/db/installed")
+	require.NoError(t, err)
+	apkIndex := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(apkIndex, arch.ToAPK()), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(apkIndex, arch.ToAPK(), "APKINDEX"), installed, 0o644))
+
+	for _, tt := range []struct {
+		name     string
+		packages []string
+		want     []string
+	}{{
+		name:     "own exclusion",
+		packages: []string{"replayout", "!custom-ca-certs-2"},
+		want:     []string{"!custom-ca-certs-1", "!custom-ca-certs-2"},
+	}, {
+		name:     "no exclusion",
+		packages: []string{"replayout"},
+		want:     []string{"!custom-ca-certs-1"},
+	}, {
+		name:     "same exclusion",
+		packages: []string{"replayout", "!custom-ca-certs-1"},
+		want:     []string{"!custom-ca-certs-1"},
+	}} {
+		for mode, lockfile := range map[string]string{
+			"resolved": "",
+			// The lockfile holds replayout only, as apko lock leaves out
+			// the packages of the base.
+			"lockfile": filepath.Join("testdata", "image_on_top.apko.lock.json"),
+		} {
+			t.Run(tt.name+"/"+mode, func(t *testing.T) {
+				topContents := contents
+				topContents.Packages = tt.packages
+				topContents.BaseImage = &types.BaseImageDescriptor{
+					Image:    filepath.Join("testdata", "base_image"),
+					APKIndex: apkIndex,
+				}
+				opts := []build.Option{
+					build.WithImageConfiguration(types.ImageConfiguration{Contents: topContents}),
+					build.WithArch(arch),
+				}
+				if lockfile != "" {
+					opts = append(opts, build.WithLockFile(lockfile))
+				}
+				fsys := fs.NewMemFS()
+				bc, err := build.New(ctx, fsys, withIsolatedDirs(t, opts...)...)
+				require.NoError(t, err)
+				require.NoError(t, bc.BuildImage(ctx))
+
+				installed, err := bc.InstalledPackages()
+				require.NoError(t, err)
+				var records [][]string
+				for _, pkg := range installed {
+					if pkg.Name == ".apko-excluded" {
+						records = append(records, pkg.Dependencies)
+					}
+				}
+				require.Equal(t, [][]string{tt.want}, records)
+
+				world, err := fsys.ReadFile("etc/apk/world")
+				require.NoError(t, err)
+				entries := strings.Fields(string(world))
+				require.Equal(t, 1, strings.Count(string(world), ".apko-excluded=0-r0\n"), "world:\n%s", world)
+				for _, w := range tt.want {
+					require.Contains(t, entries, w)
+				}
+			})
+		}
+	}
+}
+
 func TestAuth_good(t *testing.T) {
 	called := false
 	testUser, testPass := "user", "pass"

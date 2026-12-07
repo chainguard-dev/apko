@@ -114,17 +114,21 @@ func (bc *Context) initializeApk(ctx context.Context) error {
 	})
 
 	eg.Go(func() error {
-		packages := sets.List(sets.New(bc.ic.Contents.Packages...).Insert(bc.o.ExtraPackages...))
+		world := sets.New(bc.ic.Contents.Packages...).Insert(bc.o.ExtraPackages...)
 		// Get all packages from base image and merge them into the desired world.
 		if bc.baseimg != nil {
-			basePkgs := bc.baseimg.InstalledPackages()
-			basePkgsNames := make([]string, 0, len(basePkgs))
-			for _, basePkg := range basePkgs {
-				basePkgsNames = append(basePkgsNames, fmt.Sprintf("%s=%s", basePkg.Name, basePkg.Version))
+			for _, basePkg := range bc.baseimg.InstalledPackages() {
+				// No repository has the base's excludedPackage, so its
+				// !name dependencies join the world instead, and
+				// blockExcluded records them with the image's own.
+				if basePkg.Name == excludedPackage {
+					world.Insert(basePkg.Dependencies...)
+					continue
+				}
+				world.Insert(fmt.Sprintf("%s=%s", basePkg.Name, basePkg.Version))
 			}
-			packages = append(packages, basePkgsNames...)
 		}
-		if err := bc.apk.SetWorld(ctx, packages); err != nil {
+		if err := bc.apk.SetWorld(ctx, sets.List(world)); err != nil {
 			return fmt.Errorf("failed to initialize apk world: %w", err)
 		}
 		return nil
