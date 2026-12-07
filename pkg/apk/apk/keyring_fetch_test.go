@@ -102,3 +102,44 @@ func TestInitKeyringRejectsBadRemoteKeys(t *testing.T) {
 		})
 	}
 }
+
+// TestFetchKeyBytesSizeLimit checks that FetchKeyBytes, which apko lock uses
+// with a plain http.Client, applies the same size limit as InitKeyring.
+func TestFetchKeyBytesSizeLimit(t *testing.T) {
+	atLimit := append([]byte(testDemoKey), bytes.Repeat([]byte("\n"), int(maxKeySize)-len(testDemoKey))...)
+	for _, tc := range []struct {
+		name    string
+		body    []byte
+		wantErr string
+	}{{
+		name: "valid key",
+		body: []byte(testDemoKey),
+	}, {
+		name: "valid key at the limit",
+		body: atLimit,
+	}, {
+		name:    "one byte over the limit",
+		body:    append(atLimit, '\n'),
+		wantErr: "larger than",
+	}, {
+		name:    "large body",
+		body:    bytes.Repeat([]byte("A"), 16<<20),
+		wantErr: "larger than",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(tc.body)
+			}))
+			defer s.Close()
+
+			b, err := FetchKeyBytes(t.Context(), &http.Client{}, nil, s.URL+"/key.rsa.pub")
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.Nil(t, b)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.body, b)
+		})
+	}
+}

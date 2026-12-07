@@ -705,6 +705,20 @@ func (a *APK) loadSystemKeyring(ctx context.Context, locations ...string) ([]str
 // server make us buffer an arbitrary body.
 const maxKeySize int64 = 64 * 1024
 
+// readKeyBody reads a key response body, failing if it is larger than
+// maxKeySize. It reads one byte past the limit so an oversized body is an
+// error rather than a silently truncated key. src names the key in errors.
+func readKeyBody(body io.Reader, src string) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(body, maxKeySize+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read key %s: %w", src, err)
+	}
+	if int64(len(data)) > maxKeySize {
+		return nil, fmt.Errorf("key %s is larger than the %d byte limit", src, maxKeySize)
+	}
+	return data, nil
+}
+
 // validatePublicKey checks that data is a PEM-encoded RSA public key in the
 // SubjectPublicKeyInfo form apk-tools and RSAVerifyDigest expect.
 func validatePublicKey(data []byte) error {
@@ -1258,9 +1272,9 @@ func (a *APK) fetchAlpineKeysWithClient(ctx context.Context, runtime bool, clien
 		if err != nil {
 			return fmt.Errorf("failed to unescape key filename %s: %w", basefilenameEscape, err)
 		}
-		data, err := io.ReadAll(res.Body)
+		data, err := readKeyBody(res.Body, redact(u))
 		if err != nil {
-			return fmt.Errorf("failed to read alpine keys %s : %w", u, err)
+			return err
 		}
 		key := Key{
 			ID:    basefilename,
@@ -1303,11 +1317,7 @@ func FetchKeyBytes(ctx context.Context, client *http.Client, a auth.Authenticato
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("failed to fetch key %s: %s", redact(keyURL), res.Status)
 	}
-	b, err := io.ReadAll(res.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read key %s: %w", redact(keyURL), err)
-	}
-	return b, nil
+	return readKeyBody(res.Body, redact(keyURL))
 }
 
 // normalizeJWKSOrigin validates and canonicalizes an explicitly trusted origin.
