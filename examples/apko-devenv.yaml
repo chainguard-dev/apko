@@ -14,8 +14,8 @@
 #
 # APKO DEVELOPMENT ENVIRONMENT
 #
-# This image configuration is used by the apko development environment 
-# shell script. It preconfigures some tools to make them available in 
+# This image configuration is used by the apko development environment
+# shell script. It preconfigures some tools to make them available in
 # the dev shell.
 #
 contents:

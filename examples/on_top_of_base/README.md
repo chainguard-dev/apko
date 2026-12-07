@@ -1,6 +1,6 @@
 ## Overview
 
-This example demnostrates the possibility to build with APKO on top of base image. 
+This example demnostrates the possibility to build with APKO on top of base image.
 
 **WARNING** Still work in progress, subject to breaking API change.
 
@@ -13,12 +13,12 @@ This example demnostrates the possibility to build with APKO on top of base imag
 
 ## How to use
 
-Currently the functionality requires the base image and it's metadata to be present on the filesystem. 
+Currently the functionality requires the base image and it's metadata to be present on the filesystem.
 
 For the `apko.yaml` example, do the following steps:
 
 1. Go the apko repository root directory
-2. Run 
+2. Run
 
 ```
 ./examples/on_top_of_base/build.sh

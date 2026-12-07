@@ -23,4 +23,3 @@ case "$1" in
     *)
 	docker_run $@;;
 esac
-

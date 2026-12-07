@@ -31,7 +31,7 @@ checkrepo() {
 run_builder() {
     if ! (docker inspect apko-inception:latest-$ARCH >/dev/null 2>&1 ); then
         set -e
-        mkdir _output > /dev/null 2>&1 || : 
+        mkdir _output > /dev/null 2>&1 || :
         docker run --rm -v $(pwd):/apko -w /apko -ti \
             -e BUILD_UID=$(id -u) -e BUILD_GID=$(id -g) \
             alpine:${BUILDER_ALPINE_TAG} \

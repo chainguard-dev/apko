@@ -5,14 +5,14 @@
 apko and [melange](https://github.com/chainguard-dev/melange) are open
 source projects, always open for outside contributors.
 
-If you are looking for a place to start take a look at the 
-[open issues](https://github.com/chainguard-dev/apko/issues), 
+If you are looking for a place to start take a look at the
+[open issues](https://github.com/chainguard-dev/apko/issues),
 especially those marked with
 [good-first-issue](https://github.com/chainguard-dev/apko/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22).
 
 ## Setting Up a Development Environment
 
-Running apko requires an environment with apk available. To make development 
+Running apko requires an environment with apk available. To make development
 easier under any platform, we have created a script that uses apko itself to
 bootstrap a development environment under any platform with docker installed.
 
@@ -23,9 +23,9 @@ repository:
 ./hack/make-devenv.sh
 ```
 
-That command should use apko to create a development image with some 
+That command should use apko to create a development image with some
 useful tools. It will load the devel image into your local docker daemon and
-drop you into a shell. The apko repository in your local machine will be 
+drop you into a shell. The apko repository in your local machine will be
 mounted in the current working directory.
 
 You can use your editor to change the apko code and execute apko in the
@@ -42,7 +42,7 @@ e5cf7d79f68b:/apko# go run ./main.go version
  /_/   \_\ |_|     |_|\_\  \___/
 apko
 
-GitVersion:    
+GitVersion:
 GitCommit:     unknown
 GitTreeState:  unknown
 BuildDate:     unknown
@@ -58,7 +58,7 @@ about your experience in the development shell and any ideas you may have!
 
 ## Linting and Tests
 
-Before submitting a pull request, make sure tests and lints do not complain. 
+Before submitting a pull request, make sure tests and lints do not complain.
 Make sure you have go 1.25 or later and
 [golangci-lint](https://golangci-lint.run/welcome/install/) installed and try
 running the linter and tests:

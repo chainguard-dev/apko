@@ -145,3 +145,5 @@ require (
 )
 
 retract v0.27.8 // accidental publish not from main.
+
+replace chainguard.dev/sdk => ../../public/sdk

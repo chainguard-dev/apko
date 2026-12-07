@@ -321,4 +321,3 @@ Full diff: https://github.com/chainguard-dev/apko/compare/v0.10.0..main
 
 * Support for outputting the image digest, allowing it to
   be used as an input for `ko build` c/o Jason Hall
-

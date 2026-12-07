@@ -1,5 +1,5 @@
 contents:
-  baseimage: 
+  baseimage:
     image: ./examples/on_top_of_base/base_image
     apkindex: ./examples/on_top_of_base/apkindexes
   repositories:
