@@ -21,7 +21,7 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/klauspost/pgzip v1.3.0
 	github.com/package-url/packageurl-go v0.1.7
-	github.com/pavlo-v-chernykh/keystore-go/v4 v4.5.0
+	github.com/pavlo-v-chernykh/keystore-go/v4 v4.6.0
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
 	github.com/prometheus/client_golang v1.25.0
 	github.com/spf13/cobra v1.10.2
