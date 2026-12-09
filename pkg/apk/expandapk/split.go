@@ -190,10 +190,10 @@ func (t *teeByteReader) errFull() error {
 
 // errIfRefused returns errFull's error if t has refused a read.
 //
-// A refused read does not always reach the caller as an error. When a section
-// decompresses to exactly its limit, limitio reads its gzip trailer while
-// checking for more data and discards that read's error, and gzip.Reader.Close
-// returns nil once deflate has ended. Check this after each section.
+// A refused read returns an error through the gzip reader and limitio, but this
+// check does not depend on either of them returning it. gzip.Reader.Close
+// returns nil once deflate has ended, so it does not report the refusal. Check
+// this after each section.
 func (t *teeByteReader) errIfRefused() error {
 	if !t.refused {
 		return nil

@@ -364,10 +364,9 @@ func (sw *expandApkWriter) errFull() error {
 
 // errIfRefused returns errFull's error if sw has refused a write.
 //
-// A refused write does not always reach the caller as an error. When a section
-// decompresses to exactly its limit, limitio reads its gzip trailer while
-// checking for more data and discards that read's error. Check this after each
-// section.
+// A refused write returns an error through the gzip reader and limitio, but
+// this check does not depend on either of them returning it. Check this after
+// each section.
 func (sw *expandApkWriter) errIfRefused() error {
 	if !sw.refused {
 		return nil

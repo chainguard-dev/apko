@@ -16,6 +16,7 @@
 package limitio
 
 import (
+	"errors"
 	"fmt"
 	"io"
 )
@@ -72,9 +73,15 @@ func (l *LimitedReader) Read(p []byte) (n int, err error) {
 		// if there's more data available to determine if the limit was exceeded.
 		// Try to read one more byte from the underlying reader.
 		var buf [1]byte
-		if nn, _ := l.lr.R.Read(buf[:]); nn > 0 {
+		nn, probeErr := l.lr.R.Read(buf[:])
+		if nn > 0 {
 			l.exceeded = true
 			return n, &SizeLimitExceededError{Limit: l.limit}
+		}
+		// Some sources report a failure on the read after their last byte. A
+		// gzip reader checks its trailer there.
+		if probeErr != nil && !errors.Is(probeErr, io.EOF) {
+			return n, probeErr
 		}
 	}
 	return n, err
