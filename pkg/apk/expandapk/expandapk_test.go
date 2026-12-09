@@ -212,6 +212,178 @@ func TestExpandApkWithOptions(t *testing.T) {
 	})
 }
 
+// expandLimit is the control size limit for the ExpandApk section tests.
+// ExpandApk writes the signature and control streams to disk one byte at a
+// time, so these tests use a small limit. The Split tests cover the default.
+const expandLimit = 64 << 10
+
+func TestExpandApkRefusesPaddedSection(t *testing.T) {
+	signature := storedGzip(signatureTar(t, randomBytes(256)), 65535, 0)
+	control := storedGzip(tarFile(t, ".PKGINFO", randomBytes(1024)), 65535, 0)
+	data := gzipStream(t, emptyTar, gzip.DefaultCompression)
+
+	for _, tc := range []struct {
+		name     string
+		sections [][]byte
+		// refused is the index of the refused section in sections.
+		refused int
+	}{{
+		name:     "control section",
+		sections: [][]byte{signature, storedGzip(tarFile(t, ".PKGINFO", randomBytes(1024)), 65535, paddingPast(expandLimit)), data},
+		refused:  1,
+	}, {
+		name:     "signature section",
+		sections: [][]byte{storedGzip(signatureTar(t, randomBytes(256)), 65535, paddingPast(expandLimit)), control, data},
+		refused:  0,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			apk := bytes.Join(tc.sections, nil)
+			src := &countingReader{r: bytes.NewReader(apk)}
+
+			exp, err := ExpandApkWithOptions(t.Context(), src, t.TempDir(), WithMaxControlSize(expandLimit))
+			if err == nil {
+				_ = exp.Close()
+				t.Fatal("ExpandApkWithOptions(): got success, want an error")
+			}
+			got, ok := errors.AsType[*limitio.SizeLimitExceededError](err)
+			if !ok {
+				t.Fatalf("ExpandApkWithOptions(): got %v, want a *limitio.SizeLimitExceededError", err)
+			}
+			want := &limitio.SizeLimitExceededError{Limit: maxCompressedSectionSize(expandLimit)}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("ExpandApkWithOptions() error (-want +got):\n%s", diff)
+			}
+
+			// Until the data section, ExpandApk reads its source one byte at a
+			// time, so it reads at most one byte past the bound.
+			offset := int64(len(bytes.Join(tc.sections[:tc.refused], nil)))
+			if maxRead := offset + want.Limit + 1; src.n > maxRead {
+				t.Errorf("ExpandApkWithOptions() read %d of %d bytes, want at most %d", src.n, len(apk), maxRead)
+			}
+		})
+	}
+}
+
+func TestExpandApkAcceptsSectionAtLimit(t *testing.T) {
+	// Each section's tar is a 512-byte header and a body, with no
+	// end-of-archive blocks, so a body of expandLimit-512 bytes decompresses
+	// to exactly expandLimit.
+	signature := storedGzip(signatureTar(t, randomBytes(256)), 65535, 0)
+	control := storedGzip(tarFile(t, ".PKGINFO", randomBytes(1024)), 65535, 0)
+	data := gzipStream(t, emptyTar, gzip.DefaultCompression)
+
+	for _, tc := range []struct {
+		name     string
+		sections [][]byte
+	}{{
+		name:     "control section in 127-byte stored blocks",
+		sections: [][]byte{signature, storedGzip(tarFile(t, ".PKGINFO", randomBytes(expandLimit-512)), 127, 0), data},
+	}, {
+		name:     "signature section in 127-byte stored blocks",
+		sections: [][]byte{storedGzip(signatureTar(t, randomBytes(expandLimit-512)), 127, 0), control, data},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp, err := ExpandApkWithOptions(t.Context(), bytes.NewReader(bytes.Join(tc.sections, nil)), t.TempDir(), WithMaxControlSize(expandLimit))
+			if err != nil {
+				t.Fatalf("ExpandApkWithOptions(): %v", err)
+			}
+			t.Cleanup(func() { _ = exp.Close() })
+
+			got := make([][]byte, 0, len(tc.sections))
+			for _, name := range []string{exp.SignatureFile, exp.ControlFile, exp.PackageFile} {
+				b, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, b)
+			}
+			if !slices.EqualFunc(got, tc.sections, bytes.Equal) {
+				t.Errorf("ExpandApkWithOptions() stream file sizes: got = %v, want = %v", lengths(got), lengths(tc.sections))
+			}
+		})
+	}
+}
+
+// expandSectionBound is the compressed bound for expandLimit.
+const expandSectionBound = 136218
+
+func TestExpandApkSectionAtBound(t *testing.T) {
+	signature := storedGzip(signatureTar(t, randomBytes(256)), 65535, 0)
+	control := storedGzip(tarFile(t, ".PKGINFO", randomBytes(1024)), 65535, 0)
+	data := gzipStream(t, emptyTar, gzip.DefaultCompression)
+	refused := &limitio.SizeLimitExceededError{Limit: expandSectionBound}
+
+	// A section of expandSectionBound+4 bytes reaches the bound inside its
+	// 8-byte gzip trailer. ExpandApk reads the trailer of a section at the
+	// decompressed limit only when it checks for data past that limit.
+	for _, tc := range []struct {
+		name     string
+		sections [][]byte
+		limit    int64
+		// wantErr is nil when ExpandApk accepts the APK.
+		wantErr *limitio.SizeLimitExceededError
+	}{{
+		name:     "control section at the decompressed limit and the bound",
+		sections: [][]byte{signature, sizedGzip(tarFile(t, ".PKGINFO", randomBytes(expandLimit-512)), expandSectionBound), data},
+		limit:    expandLimit,
+	}, {
+		name:     "control section at the decompressed limit with the bound inside its trailer",
+		sections: [][]byte{signature, sizedGzip(tarFile(t, ".PKGINFO", randomBytes(expandLimit-512)), expandSectionBound+4), data},
+		limit:    expandLimit,
+		wantErr:  refused,
+	}, {
+		name:     "signature section at the decompressed limit with the bound inside its trailer",
+		sections: [][]byte{sizedGzip(signatureTar(t, randomBytes(expandLimit-512)), expandSectionBound+4), control, data},
+		limit:    expandLimit,
+		wantErr:  refused,
+	}, {
+		// A limit of 0 would give a bound of 66586 bytes.
+		name:     "control section of 100000 bytes with no limit",
+		sections: [][]byte{signature, sizedGzip(tarFile(t, ".PKGINFO", randomBytes(1024)), 100000), data},
+		limit:    -1,
+	}, {
+		name:     "data section larger than the bound",
+		sections: [][]byte{signature, control, sizedGzip(emptyTar, 2*expandSectionBound)},
+		limit:    expandLimit,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp, err := ExpandApkWithOptions(t.Context(), bytes.NewReader(bytes.Join(tc.sections, nil)), t.TempDir(), WithMaxControlSize(tc.limit))
+			if tc.wantErr != nil {
+				if err == nil {
+					_ = exp.Close()
+				}
+				got, ok := errors.AsType[*limitio.SizeLimitExceededError](err)
+				if !ok {
+					t.Fatalf("ExpandApkWithOptions(): got %v, want a *limitio.SizeLimitExceededError", err)
+				}
+				if diff := cmp.Diff(tc.wantErr, got); diff != "" {
+					t.Errorf("ExpandApkWithOptions() error (-want +got):\n%s", diff)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ExpandApkWithOptions(): %v", err)
+			}
+			t.Cleanup(func() { _ = exp.Close() })
+
+			got := make([][]byte, 0, len(tc.sections))
+			for _, name := range []string{exp.SignatureFile, exp.ControlFile, exp.PackageFile} {
+				b, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, b)
+			}
+			if !slices.EqualFunc(got, tc.sections, bytes.Equal) {
+				t.Errorf("ExpandApkWithOptions() stream file sizes: got = %v, want = %v", lengths(got), lengths(tc.sections))
+			}
+		})
+	}
+}
+
+// emptyTar is a tar archive with no entries: two zero blocks.
+var emptyTar = make([]byte, 1024)
+
 // TestExpandApkFailureRemovesTempDir pins that a failed expansion leaves
 // cacheDir exactly as it found it. On success the caller owns the temp
 // directory through APKExpanded.Close; on failure there is no APKExpanded to

@@ -10,6 +10,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -319,25 +320,66 @@ type expandApkWriter struct {
 	streamId   int
 	maxStreams int
 	f          *os.File
+
+	// maxSectionSize limits the size of each signature or control stream's
+	// file, or is -1 for no limit.
+	maxSectionSize int64
+
+	// written counts the bytes written to the current stream's file.
+	written int64
+
+	// refused is true once a write has failed because of maxSectionSize.
+	refused bool
 }
 
-func newExpandApkWriter(parentDir string, baseName string, ext string) (*expandApkWriter, error) {
+func newExpandApkWriter(parentDir string, baseName string, ext string, maxSectionSize int64) (*expandApkWriter, error) {
 	sw := expandApkWriter{
-		parentDir:  parentDir,
-		baseName:   baseName,
-		ext:        ext,
-		streamId:   -1,
-		maxStreams: 2,
+		parentDir:      parentDir,
+		baseName:       baseName,
+		ext:            ext,
+		streamId:       -1,
+		maxStreams:     2,
+		maxSectionSize: maxSectionSize,
 	}
 	return &sw, nil
 }
 
 func (sw *expandApkWriter) Write(p []byte) (int, error) {
+	if sw.sectionLimited() && sw.written+int64(len(p)) > sw.maxSectionSize {
+		sw.refused = true
+		return 0, sw.errFull()
+	}
+
 	i, err := sw.f.Write(p)
+	sw.written += int64(i)
 	if err != nil {
 		err = fmt.Errorf("expandApkWriter.Write: %w", err)
 	}
 	return i, err
+}
+
+func (sw *expandApkWriter) errFull() error {
+	return fmt.Errorf("writing compressed section: %w", &limitio.SizeLimitExceededError{Limit: sw.maxSectionSize})
+}
+
+// errIfRefused returns errFull's error if sw has refused a write.
+//
+// A refused write does not always reach the caller as an error. When a section
+// decompresses to exactly its limit, limitio reads its gzip trailer while
+// checking for more data and discards that read's error. Check this after each
+// section.
+func (sw *expandApkWriter) errIfRefused() error {
+	if !sw.refused {
+		return nil
+	}
+
+	return sw.errFull()
+}
+
+// sectionLimited reports whether maxSectionSize applies to the current stream,
+// which is true for a signature or control stream.
+func (w *expandApkWriter) sectionLimited() bool {
+	return w.maxSectionSize != -1 && w.streamId+1 < w.maxStreams
 }
 
 var _ io.Writer = (*expandApkWriter)(nil)
@@ -382,6 +424,7 @@ func (w *expandApkWriter) Next() error {
 		return fmt.Errorf("creating stream file: %w", err)
 	}
 	w.f = file
+	w.written = 0
 
 	// At this point, we should have created the final tar.gz file,
 	// so inform the consumer of this method to speed up the read
@@ -455,6 +498,10 @@ func ExpandApk(ctx context.Context, source io.Reader, cacheDir string) (*APKExpa
 
 // ExpandApkWithOptions is like ExpandApk but accepts functional options to configure
 // size limits for APK sections.
+//
+// It returns a *limitio.SizeLimitExceededError when a signature or control section
+// decompresses to more than the control size limit, or when its compressed size exceeds
+// that limit plus the overhead of deflate and gzip.
 func ExpandApkWithOptions(ctx context.Context, source io.Reader, cacheDir string, opts ...Option) (*APKExpanded, error) {
 	options := DefaultOptions()
 	for _, opt := range opts {
@@ -479,7 +526,7 @@ func ExpandApkWithOptions(ctx context.Context, source io.Reader, cacheDir string
 		}
 	}()
 
-	sw, err := newExpandApkWriter(dir, "stream", "tar.gz")
+	sw, err := newExpandApkWriter(dir, "stream", "tar.gz", maxCompressedSectionSize(cmp.Or(options.MaxControlSize, DefaultMaxControlSize)))
 	if err != nil {
 		return nil, fmt.Errorf("expandApk error 1: %w", err)
 	}
@@ -523,6 +570,9 @@ func ExpandApkWithOptions(ctx context.Context, source io.Reader, cacheDir string
 			gzi.Multistream(false)
 
 			if _, err := io.Copy(io.Discard, limitio.NewLimitedReaderWithDefault(gzi, options.MaxControlSize, DefaultMaxControlSize)); err != nil {
+				return nil, fmt.Errorf("expandApk error 3: %w", err)
+			}
+			if err := sw.errIfRefused(); err != nil {
 				return nil, fmt.Errorf("expandApk error 3: %w", err)
 			}
 
