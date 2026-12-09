@@ -10,6 +10,21 @@ If you are looking for a place to start take a look at the
 especially those marked with
 [good-first-issue](https://github.com/chainguard-dev/apko/issues?q=is%3Aopen+is%3Aissue+label%3A%22good+first+issue%22).
 
+## How this repository works
+
+`chainguard-dev/apko` is a public clone of apko that is synced from internal
+Chainguard repositories. Proposed improvements are applied internally and then
+synced back out to this public repository.
+
+As a result:
+
+- **Pull requests opened here cannot be merged directly.**
+- Changes are shepherded by a Chainguard engineer on a **best-effort** basis.
+- Acceptance and timelines are **not guaranteed**.
+
+If you are a Chainguard customer, please contact your Customer Success
+representative for additional support.
+
 ## Setting Up a Development Environment
 
 Running apko requires an environment with apk available. To make development

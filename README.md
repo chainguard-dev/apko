@@ -14,6 +14,10 @@ apko has the following key features:
 
 Please note that apko is a work in progress and details are subject to change!
 
+This repository is a public clone, synced from internal Chainguard repositories. Pull requests
+opened here cannot be merged directly. See [CONTRIBUTING.md](./CONTRIBUTING.md#how-this-repository-works)
+for details.
+
 ## Installation
 
 You can install apko from Homebrew:
