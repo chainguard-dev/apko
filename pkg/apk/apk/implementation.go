@@ -210,6 +210,41 @@ func (a *APK) addRuntimeKey(key Key) {
 	a.runtimeKeys[key.ID] = key.Bytes
 }
 
+// checkDiscoveredKey reports whether a discovered key would replace a
+// different key already held under the same ID. A repository chooses the IDs
+// of the keys it serves, so it must not be able to swap out another trusted
+// key. An identical key is not a conflict. Configured keys are not checked:
+// they are loaded after discovery and stay authoritative.
+func (a *APK) checkDiscoveredKey(key Key, runtime bool) error {
+	var existing []byte
+	var ok bool
+	if runtime {
+		existing, ok = a.runtimeKeys[key.ID]
+	} else {
+		a.keysMu.RLock()
+		existing, ok = a.keys[key.ID]
+		a.keysMu.RUnlock()
+	}
+	if ok && !bytes.Equal(existing, key.Bytes) {
+		return fmt.Errorf("discovered key %q conflicts with a different key already in the keyring", key.ID)
+	}
+	return nil
+}
+
+// addDiscoveredKey adds a key found by key discovery, refusing to replace a
+// different key already held under the same ID.
+func (a *APK) addDiscoveredKey(key Key, runtime bool) error {
+	if err := a.checkDiscoveredKey(key, runtime); err != nil {
+		return err
+	}
+	if runtime {
+		a.addRuntimeKey(key)
+	} else {
+		a.addkey(key)
+	}
+	return nil
+}
+
 type directory struct {
 	path  string
 	perms os.FileMode
@@ -463,6 +498,14 @@ func (a *APK) InitRuntimeOnlyKeys(ctx context.Context, repositories ...string) e
 		} else if strings.HasPrefix(repo, "https://") || strings.HasPrefix(repo, "http://") {
 			var keys []Key
 			keys, err = a.discoverKeys(repoCtx, repo, a.runtimeOnlyKeyClient, false)
+			// Check every key before adding any, so a conflict leaves out all
+			// of this repository's keys, as the warning below says.
+			for _, key := range keys {
+				if err != nil {
+					break
+				}
+				err = a.checkDiscoveredKey(key, true)
+			}
 			if err == nil {
 				for _, key := range keys {
 					a.addRuntimeKey(key)
@@ -1266,10 +1309,8 @@ func (a *APK) fetchAlpineKeysWithClient(ctx context.Context, runtime bool, clien
 			ID:    basefilename,
 			Bytes: data,
 		}
-		if runtime {
-			a.addRuntimeKey(key)
-		} else {
-			a.addkey(key)
+		if err := a.addDiscoveredKey(key, runtime); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1533,10 +1574,16 @@ func DiscoverKeys(ctx context.Context, client *http.Client, auth auth.Authentica
 	}
 
 	keys := make([]Key, 0, len(jwks.Keys))
+	seen := make(map[string]struct{}, len(jwks.Keys))
 	for _, key := range jwks.Keys {
 		if key.KeyID == "" {
 			return nil, fmt.Errorf(`key missing "kid"`)
 		}
+		// Each kid names one key; a repeat would let one key replace another.
+		if _, dup := seen[key.KeyID]; dup {
+			return nil, fmt.Errorf(`duplicate "kid" %q`, key.KeyID)
+		}
+		seen[key.KeyID] = struct{}{}
 		// The repository chooses the kid and it becomes a file name, so it must
 		// not be able to name a path outside the keys directory.
 		if strings.ContainsAny(key.KeyID, `/\`) || strings.Contains(key.KeyID, "..") {
@@ -1624,10 +1671,8 @@ func (a *APK) fetchChainguardKeys(ctx context.Context, runtime bool, repository 
 	}
 
 	for _, key := range keys {
-		if runtime {
-			a.addRuntimeKey(key)
-		} else {
-			a.addkey(key)
+		if err := a.addDiscoveredKey(key, runtime); err != nil {
+			return err
 		}
 	}
 	return nil

@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -10,6 +13,8 @@ import (
 
 	"chainguard.dev/apko/pkg/apk/apk"
 )
+
+const apkKeysDir = "/etc/apk/keys"
 
 func installKeys() *cobra.Command {
 	var jwksAllowedOrigins []string
@@ -37,15 +42,8 @@ func installKeys() *cobra.Command {
 					return err
 				}
 
-				if err := os.MkdirAll("/etc/apk/keys", 0755); err != nil {
+				if err := writeDiscoveredKeys(apkKeysDir, keys, log.With("repo", repo)); err != nil {
 					return err
-				}
-				for _, key := range keys {
-					fn := filepath.Join("/etc/apk/keys", key.ID)
-					if err := os.WriteFile(fn, key.Bytes, 0o644); err != nil { //nolint: gosec
-						return fmt.Errorf("failed to write key %s: %w", key.ID, err)
-					}
-					log.With("repo", repo).Infof("wrote %s", fn)
 				}
 			}
 			return nil
@@ -53,4 +51,59 @@ func installKeys() *cobra.Command {
 	}
 	addJWKSAllowedOriginFlag(cmd, &jwksAllowedOrigins)
 	return cmd
+}
+
+// writeDiscoveredKeys installs keys found by key discovery into dir.
+//
+// A discovered key must never replace a key that is already trusted: the
+// filename comes from the repository's JWKS "kid", so one repository could
+// otherwise swap out another repository's trust anchor. A file that already
+// holds the same bytes is left alone, so re-running install-keys is safe. Any
+// other existing entry, including a symlink, is an error.
+//
+// Writes go through os.Root with O_EXCL, so a key can't be written outside
+// dir or through a symlink, even if the entry appears after the check.
+func writeDiscoveredKeys(dir string, keys []apk.Key, log *clog.Logger) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	for _, key := range keys {
+		fi, err := root.Lstat(key.ID)
+		switch {
+		case err == nil:
+			if fi.Mode().IsRegular() {
+				existing, err := root.ReadFile(key.ID)
+				if err != nil {
+					return fmt.Errorf("failed to read existing key %s: %w", key.ID, err)
+				}
+				if bytes.Equal(existing, key.Bytes) {
+					log.Infof("%s already installed", filepath.Join(dir, key.ID))
+					continue
+				}
+			}
+			return fmt.Errorf("refusing to overwrite existing key %s in %s with a different discovered key", key.ID, dir)
+		case !errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("failed to stat key %s: %w", key.ID, err)
+		}
+
+		f, err := root.OpenFile(key.ID, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return fmt.Errorf("failed to write key %s: %w", key.ID, err)
+		}
+		if _, err := f.Write(key.Bytes); err != nil {
+			f.Close()
+			return fmt.Errorf("failed to write key %s: %w", key.ID, err)
+		}
+		if err := f.Close(); err != nil {
+			return fmt.Errorf("failed to write key %s: %w", key.ID, err)
+		}
+		log.Infof("wrote %s", filepath.Join(dir, key.ID))
+	}
+	return nil
 }
