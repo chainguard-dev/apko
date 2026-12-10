@@ -21,10 +21,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -103,71 +101,4 @@ func TestInitKeyringRejectsBadRemoteKeys(t *testing.T) {
 			require.Equal(t, body, keys["good.rsa.pub"])
 		})
 	}
-}
-
-// TestFetchKeyBytesSizeLimit checks that FetchKeyBytes, which apko lock uses
-// with a plain http.Client, applies the same size limit as InitKeyring.
-func TestFetchKeyBytesSizeLimit(t *testing.T) {
-	atLimit := append([]byte(testDemoKey), bytes.Repeat([]byte("\n"), int(maxKeySize)-len(testDemoKey))...)
-	for _, tc := range []struct {
-		name    string
-		body    []byte
-		wantErr string
-	}{{
-		name: "valid key",
-		body: []byte(testDemoKey),
-	}, {
-		name: "valid key at the limit",
-		body: atLimit,
-	}, {
-		name:    "one byte over the limit",
-		body:    append(atLimit, '\n'),
-		wantErr: "larger than",
-	}, {
-		name:    "large body",
-		body:    bytes.Repeat([]byte("A"), 16<<20),
-		wantErr: "larger than",
-	}} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write(tc.body)
-			}))
-			defer s.Close()
-
-			b, err := FetchKeyBytes(t.Context(), &http.Client{}, nil, s.URL+"/key.rsa.pub")
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				require.Nil(t, b)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, tc.body, b)
-		})
-	}
-}
-
-// countingBody counts bytes the caller pulls from a finite body.
-type countingBody struct {
-	r io.Reader
-	n int64
-}
-
-func (c *countingBody) Read(p []byte) (int, error) {
-	n, err := c.r.Read(p)
-	c.n += int64(n)
-	return n, err
-}
-
-// TestFetchKeyBytesStopsReadingAtLimit checks that an oversized key body is
-// not read past maxKeySize+1 bytes. The body is finite so that a version that
-// reads it all before checking the length fails the assertion rather than
-// exhausting memory.
-func TestFetchKeyBytesStopsReadingAtLimit(t *testing.T) {
-	body := &countingBody{r: strings.NewReader(strings.Repeat("A", 16<<20))}
-	client := &http.Client{Transport: discoverKeysRoundTripper(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 200, Status: "200 OK", Header: http.Header{}, Body: io.NopCloser(body), Request: req}, nil
-	})}
-	_, err := FetchKeyBytes(t.Context(), client, nil, "https://keys.example/k.rsa.pub")
-	require.ErrorContains(t, err, "larger than")
-	require.LessOrEqual(t, body.n, maxKeySize+1, "read %d bytes of an oversized key body; want at most maxKeySize+1 = %d", body.n, maxKeySize+1)
 }

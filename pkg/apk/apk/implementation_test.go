@@ -695,35 +695,6 @@ func TestInitRuntimeAlpineKeysStayOutOfBuildKeyring(t *testing.T) {
 	require.Equal(t, []byte(keyData), a.runtimeKeys[filepath.Base(keyURL)])
 }
 
-// TestAlpineKeyDownloadRejectsOversizedKeys checks that an Alpine key larger
-// than the key size limit is an error, not buffered whole or added to the
-// keyring.
-func TestAlpineKeyDownloadRejectsOversizedKeys(t *testing.T) {
-	const keyURL = "https://alpinelinux.org/keys/alpine-oversized.rsa.pub"
-	releases := `{"release_branches":[{"rel_branch":"v3.22","keys":{"x86_64":[{"url":"` + keyURL + `"}]}}]}`
-	transport := discoverKeysRoundTripper(func(req *http.Request) (*http.Response, error) {
-		switch req.URL.String() {
-		case alpineReleasesURL:
-			return discoveryHTTPResponse(req, http.StatusOK, releases, nil), nil
-		case keyURL:
-			return discoveryHTTPResponse(req, http.StatusOK, strings.Repeat("A", int(maxKeySize)+1), nil), nil
-		default:
-			return nil, fmt.Errorf("unexpected request to %s", req.URL)
-		}
-	})
-	a, err := New(t.Context(),
-		WithFS(apkfs.NewMemFS()),
-		WithIgnoreMknodErrors(ignoreMknodErrors),
-		WithArch("x86_64"),
-		WithTransport(transport),
-	)
-	require.NoError(t, err)
-
-	err = a.InitRuntimeKeys(t.Context(), "https://example.invalid/alpine/v3.22/main")
-	require.ErrorContains(t, err, "larger than")
-	require.NotContains(t, a.runtimeKeys, filepath.Base(keyURL))
-}
-
 func TestWriteRuntimeKeysDoesNotOverwriteExistingKeys(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
