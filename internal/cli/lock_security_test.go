@@ -227,3 +227,52 @@ func TestDiscoverKeysForLockEscapesKeyIDInURL(t *testing.T) {
 	require.ElementsMatch(t, []string{"/wolfi/rsa-test.rsa.pub", "/wolfi/a?b#c%2f.rsa.pub"}, requestedPaths,
 		"a consumer fetching the key URL must request the literal key ID as one path segment")
 }
+
+// TestLockRejectsOversizedKeys checks that both ways apko lock fetches a key
+// over HTTP, an explicit keyring URL and Alpine key discovery, fail on a key
+// response larger than the key size limit instead of buffering all of it.
+func TestLockRejectsOversizedKeys(t *testing.T) {
+	t.Setenv("HTTP_AUTH", "")
+	const (
+		keyringURL  = "https://keys.example/oversized.rsa.pub"
+		releasesURL = "https://alpinelinux.org/releases.json"
+		alpineKey   = "https://alpinelinux.org/keys/oversized.rsa.pub"
+		alpineRepo  = "https://dl-cdn.alpinelinux.org/alpine/v3.22/main"
+	)
+	oversized := strings.Repeat("A", 16<<20)
+	releases := `{"release_branches":[{"rel_branch":"v3.22","keys":{"x86_64":[{"url":"` + alpineKey + `"}]}}]}`
+	client := &http.Client{Transport: lockTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch req.URL.String() {
+		case keyringURL, alpineKey:
+			body = oversized
+		case releasesURL:
+			body = releases
+		default:
+			return nil, fmt.Errorf("unexpected request to %s", req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})}
+
+	t.Run("explicit keyring URL", func(t *testing.T) {
+		b, err := loadKeyringBytes(t.Context(), client, keyringURL)
+		require.ErrorContains(t, err, "larger than")
+		require.Nil(t, b)
+	})
+
+	t.Run("alpine key discovery", func(t *testing.T) {
+		imageConfig := &types.ImageConfiguration{}
+		imageConfig.Contents.Repositories = []string{alpineRepo}
+		archs := []types.Architecture{types.ParseArchitecture("x86_64")}
+
+		keys, err := discoverKeysForLock(t.Context(), imageConfig, archs, client)
+		require.ErrorContains(t, err, "larger than")
+		require.Nil(t, keys)
+	})
+}
