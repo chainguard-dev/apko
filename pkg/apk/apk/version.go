@@ -383,9 +383,13 @@ func ResolvePackageNameVersionPin(pkgName string) ParsedConstraint {
 	// substring (`-rN`), as that indicates that it has a proper
 	// versioned depends/provides containing the package version.
 	if strings.HasPrefix(pkgName, "so:") {
-		onlyPkgName, pkgVersion, found := strings.Cut(pkgName, "=")
+		onlyPkgName, rest, found := strings.Cut(pkgName, "=")
+		pkgVersion, tag, hasTag := strings.Cut(rest, "@")
 		if found && !endsWithReleaseStr.MatchString(pkgVersion) {
 			pkgName = onlyPkgName + "=0." + pkgVersion
+			if hasTag {
+				pkgName += "@" + tag
+			}
 		}
 	}
 
