@@ -37,7 +37,7 @@ import (
 
 var (
 	versionRegex     = regexp.MustCompile(`^([0-9]+)((\.[0-9]+)*)([a-z]?)((_alpha|_beta|_pre|_rc)([0-9]*))?((_cvs|_svn|_git|_hg|_p)([0-9]*))?((-r)([0-9]+))?$`)
-	packageNameRegex = regexp.MustCompile(`^([^@=><~]+)(([=><~]+)([^@]+))?(@([a-zA-Z0-9]+))?$`)
+	packageNameRegex = regexp.MustCompile(`^([^@=><~]+)(([=><~]+)([^@]+))?(@([a-zA-Z0-9._-]+))?$`)
 )
 
 func init() {
@@ -383,9 +383,13 @@ func ResolvePackageNameVersionPin(pkgName string) ParsedConstraint {
 	// substring (`-rN`), as that indicates that it has a proper
 	// versioned depends/provides containing the package version.
 	if strings.HasPrefix(pkgName, "so:") {
-		onlyPkgName, pkgVersion, found := strings.Cut(pkgName, "=")
+		onlyPkgName, rest, found := strings.Cut(pkgName, "=")
+		pkgVersion, tag, hasTag := strings.Cut(rest, "@")
 		if found && !endsWithReleaseStr.MatchString(pkgVersion) {
 			pkgName = onlyPkgName + "=0." + pkgVersion
+			if hasTag {
+				pkgName += "@" + tag
+			}
 		}
 	}
 

@@ -688,6 +688,26 @@ func TestResolvePackage(t *testing.T) {
 	})
 }
 
+func TestResolverPrefersRepositoryWithPunctuationTag(t *testing.T) {
+	untaggedRepo := &Repository{URI: "https://example.invalid/untagged"}
+	taggedRepo := &Repository{URI: "https://example.invalid/edge-main"}
+	indexes := []NamedIndex{
+		NewNamedRepositoryWithIndex("", untaggedRepo.WithIndex(&APKIndex{
+			Packages: []*Package{{Name: "busybox", Version: "1.39.0-r0"}},
+		})),
+		NewNamedRepositoryWithIndex("edge-main", taggedRepo.WithIndex(&APKIndex{
+			Packages: []*Package{{Name: "busybox", Version: "1.38.0-r8"}},
+		})),
+	}
+	resolver := NewPkgResolver(context.Background(), indexes)
+
+	pkgs, _, err := resolver.GetPackagesWithDependencies(context.Background(), []string{"busybox@edge-main"}, nil)
+	require.NoError(t, err)
+	require.Len(t, pkgs, 1)
+	require.Equal(t, "1.38.0-r8", pkgs[0].Version)
+	require.Equal(t, taggedRepo.URI, pkgs[0].Repository().URI)
+}
+
 // Make sure that all versions exist
 func TestVersionHierarchy(t *testing.T) {
 	repo := Repository{}
