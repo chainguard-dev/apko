@@ -385,37 +385,44 @@ func (p *PkgResolver) Extend(ctx context.Context, indexes ...NamedIndex) *PkgRes
 // mapPackages indexes the packages of indexes by name and provided name, and
 // by each of their install-if triggers.
 func mapPackages(indexes []NamedIndex) (nameMap, installIfMap map[string][]*repositoryPackage) {
+	numPackages := 0
+	for _, index := range indexes {
+		if n := index.Count(); n > 0 {
+			numPackages += n
+		}
+	}
+
+	// Store all repositoryPackage wrappers in one contiguous slice so both maps
+	// point into a single allocation. Populate backing completely before taking
+	// element addresses in case an index underreports Count.
+	backing := make([]repositoryPackage, 0, numPackages)
+	for _, index := range indexes {
+		pinnedName := index.Name()
+		for _, pkg := range index.Packages() {
+			backing = append(backing, repositoryPackage{
+				RepositoryPackage: pkg,
+				pinnedName:        pinnedName,
+			})
+		}
+	}
+
 	nameMap = map[string][]*repositoryPackage{}
 	installIfMap = map[string][]*repositoryPackage{}
+	for i := range backing {
+		pkg := &backing[i]
+		nameMap[pkg.Name] = append(nameMap[pkg.Name], pkg)
+		for _, dep := range pkg.InstallIf {
+			installIfMap[dep] = append(installIfMap[dep], pkg)
+		}
+	}
+	for i := range backing {
+		pkg := &backing[i]
+		for _, provide := range pkg.Provides {
+			name := cachedResolvePackageNameVersionPin(provide).Name
+			nameMap[name] = append(nameMap[name], pkg)
+		}
+	}
 
-	// create a map of every package by name and version to its RepositoryPackage
-	for _, index := range indexes {
-		for _, pkg := range index.Packages() {
-			nameMap[pkg.Name] = append(nameMap[pkg.Name], &repositoryPackage{
-				RepositoryPackage: pkg,
-				pinnedName:        index.Name(),
-			})
-			for _, dep := range pkg.InstallIf {
-				installIfMap[dep] = append(installIfMap[dep], &repositoryPackage{
-					RepositoryPackage: pkg,
-					pinnedName:        index.Name(),
-				})
-			}
-		}
-	}
-	// create a map of every provided file to its package
-	allPkgs := make([][]*repositoryPackage, 0, len(nameMap))
-	for _, pkgVersions := range nameMap {
-		allPkgs = append(allPkgs, pkgVersions)
-	}
-	for _, pkgVersions := range allPkgs {
-		for _, pkg := range pkgVersions {
-			for _, provide := range pkg.Provides {
-				name := cachedResolvePackageNameVersionPin(provide).Name
-				nameMap[name] = append(nameMap[name], pkg)
-			}
-		}
-	}
 	return nameMap, installIfMap
 }
 
