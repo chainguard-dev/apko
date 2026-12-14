@@ -171,7 +171,7 @@ type Cache struct {
 	discoverKeys *flightCache[string, []Key]
 }
 
-const discoverKeysCacheMaxEntries = 64
+const discoverKeysCacheMaxEntries = 4096
 
 // discoverKeysCacheTTL bounds how long a repository's discovered keys are
 // reused, so a long-running process picks up a changed key set without a
