@@ -17,19 +17,22 @@ func NewRepositoryFromComponents(baseURI, release, repo, arch string) Repository
 	}
 }
 
-// WithIndex returns a RepositoryWithIndex object with the
+// WithIndex returns a RepositoryWithIndex containing the packages from index.
 func (r *Repository) WithIndex(index *APKIndex) *RepositoryWithIndex {
 	rwi := &RepositoryWithIndex{
 		Repository: r,
-		index:      index,
 	}
-	pkgs := make([]*RepositoryPackage, 0, len(index.Packages))
-	for _, pkg := range index.Packages {
-		rp := &RepositoryPackage{
+	// Store all RepositoryPackage wrappers in one contiguous slice so wrapping
+	// an index allocates a single backing array instead of one object per
+	// package.
+	backing := make([]RepositoryPackage, len(index.Packages))
+	pkgs := make([]*RepositoryPackage, len(index.Packages))
+	for i, pkg := range index.Packages {
+		backing[i] = RepositoryPackage{
 			Package:    pkg,
 			repository: rwi,
 		}
-		pkgs = append(pkgs, rp)
+		pkgs[i] = &backing[i]
 	}
 
 	rwi.pkgs = pkgs
@@ -51,8 +54,7 @@ func (r *Repository) IsRemote() bool {
 // RepositoryWithIndex represents a repository with the index read and parsed
 type RepositoryWithIndex struct {
 	*Repository
-	index *APKIndex
-	pkgs  []*RepositoryPackage
+	pkgs []*RepositoryPackage
 }
 
 // Packages returns a list of RepositoryPackage in this repository
@@ -62,7 +64,7 @@ func (r *RepositoryWithIndex) Packages() []*RepositoryPackage {
 
 // Count returns the amount of packages that are available in this repository
 func (r *RepositoryWithIndex) Count() int {
-	return len(r.index.Packages)
+	return len(r.pkgs)
 }
 
 // RepoAbbr returns a short name of this repository consisting of the repo name
