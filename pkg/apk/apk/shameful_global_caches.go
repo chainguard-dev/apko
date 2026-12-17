@@ -26,10 +26,11 @@ import (
 // maxResolverCacheEntries bounds the number of distinct index combinations
 // each derived cache retains. A multi-arch resolution inserts one resolver
 // entry per arch and one disqualify entry, so the live set is that times the
-// number of distinct repo combinations resolved concurrently. Superseded
-// generations that in-flight resolutions still request stay cached and age
-// out once enough newer combinations have been inserted. Every entry pins a
-// whole index generation, so raising this trades memory for hit rate.
+// number of distinct repo combinations resolved concurrently. Entries built
+// from a superseded index generation are dropped when the index cache parses
+// a newer one (see forgetSupersededDerived), so this bound applies to
+// combinations of current generations. Every entry pins a whole index
+// generation, so raising this trades memory for hit rate.
 //
 // The default of 64 can be overridden with ResolverCacheEntriesEnv; the value
 // is read once at process start.
@@ -86,10 +87,37 @@ func (c *lruCache[V]) entry(indexes []NamedIndex, fill func() V) (lruEntry[V], b
 	return e, false
 }
 
+// forgetSuperseded drops every entry whose key includes an index parsed from
+// a generation of gen's index file other than gen. A resolution that already
+// has an entry's value keeps using it.
+func (c *lruCache[V]) forgetSuperseded(gen cacheKey) {
+	c.Lock()
+	defer c.Unlock()
+
+	c.entries = slices.DeleteFunc(c.entries, func(e lruEntry[V]) bool {
+		return slices.ContainsFunc(e.indexes, func(idx NamedIndex) bool {
+			n, ok := idx.(*namedRepositoryWithIndex)
+			return ok && n.supersededBy(gen)
+		})
+	})
+}
+
 func (c *lruCache[V]) len() int {
 	c.Lock()
 	defer c.Unlock()
 	return len(c.entries)
+}
+
+// forgetSupersededDerived drops the derived entries built from generations
+// of gen's index file other than gen. The index cache calls it whenever it
+// parses a new generation, not on every lookup. A resolution that fetched
+// its indexes before the rollover caches the previous generation again, and
+// it can keep using that entry until the next rollover. Dropping the entry
+// on every lookup would make such a resolution rebuild its resolver on each
+// call.
+func forgetSupersededDerived(gen cacheKey) {
+	globalResolverCache.forgetSuperseded(gen)
+	globalDisqualifyCache.forgetSuperseded(gen)
 }
 
 // It is expensive to parse every version in the APKINDEX and grow a bunch of maps.

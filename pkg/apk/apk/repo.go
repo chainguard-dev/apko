@@ -58,6 +58,10 @@ func indexNames(indexes []NamedIndex) []string {
 type namedRepositoryWithIndex struct {
 	name string
 	repo *RepositoryWithIndex
+
+	// gen is the generation of the index file that the index cache parsed
+	// this index from. It is zero for indexes built by callers.
+	gen cacheKey
 }
 
 func NewNamedRepositoryWithIndex(name string, repo *RepositoryWithIndex) NamedIndex {
@@ -90,6 +94,12 @@ func (n *namedRepositoryWithIndex) Source() string {
 	}
 
 	return n.repo.IndexURI()
+}
+
+// supersededBy reports whether n was parsed from a generation of gen's index
+// file other than gen.
+func (n *namedRepositoryWithIndex) supersededBy(gen cacheKey) bool {
+	return n.gen.url == gen.url && n.gen != gen
 }
 
 // repositoryPackage is a package that is part of a repository.

@@ -17,6 +17,7 @@ package apk
 import (
 	"bytes"
 	"context"
+	"encoding/base32"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // rotatingIndexServer serves a synthetic APKINDEX whose etag is controlled
@@ -225,4 +228,155 @@ func TestSupersededGenerationsConcurrentlyBounded(t *testing.T) {
 	if got := globalResolverCache.len(); got > maxResolverCacheEntries {
 		t.Errorf("resolver cache holds %d entries after %d rotations, want at most %d", got, workers*rounds, maxResolverCacheEntries)
 	}
+}
+
+// rotationGeneration returns the index cache's key for generation gen of the
+// x86_64 index from rotatingIndexServer.
+func rotationGeneration(srv *httptest.Server, gen int) cacheKey {
+	return cacheKey{
+		url:  IndexURL(srv.URL, "x86_64"),
+		etag: base32.StdEncoding.EncodeToString(fmt.Appendf(nil, "gen-%d", gen)),
+	}
+}
+
+// cachedGenerations returns the generations of the index at u that the keys
+// of c's entries refer to.
+func cachedGenerations[V any](c *lruCache[V], u string) map[cacheKey]struct{} {
+	c.Lock()
+	defer c.Unlock()
+
+	gens := map[cacheKey]struct{}{}
+	for _, e := range c.entries {
+		for _, idx := range e.indexes {
+			n, ok := idx.(*namedRepositoryWithIndex)
+			if !ok || n.gen.url != u {
+				continue
+			}
+			gens[n.gen] = struct{}{}
+		}
+	}
+	return gens
+}
+
+// requireCachedGenerations checks that the keys of both derived caches refer
+// to exactly the generations in want of the index at u.
+func requireCachedGenerations(t *testing.T, u string, want map[cacheKey]struct{}) {
+	t.Helper()
+
+	got := map[string]map[cacheKey]struct{}{
+		"resolver":   cachedGenerations(globalResolverCache.lruCache, u),
+		"disqualify": cachedGenerations(globalDisqualifyCache.lruCache, u),
+	}
+	wantByCache := map[string]map[cacheKey]struct{}{"resolver": want, "disqualify": want}
+	if diff := cmp.Diff(wantByCache, got, cmp.AllowUnexported(cacheKey{})); diff != "" {
+		t.Errorf("cached generations (-want, +got):\n%s", diff)
+	}
+}
+
+// TestSupersededGenerationsAreEvicted rolls the index over several times.
+// After each rollover, a resolution runs over the previous generation, as an
+// in-flight build does, and then over the new one. Parsing a new generation
+// evicts every derived entry built from an older one. The previous
+// generation is cached again by the in-flight resolution and stays until the
+// next rollover, so only the latest two generations remain.
+func TestSupersededGenerationsAreEvicted(t *testing.T) {
+	srv, rotate := rotatingIndexServer(t, 50)
+	ctx := t.Context()
+
+	rotate(1)
+	prev := fetchIndexes(t, ctx, srv)
+	resolveWith(t, ctx, prev)
+
+	const last = 5
+	for gen := 2; gen <= last; gen++ {
+		rotate(gen)
+		cur := fetchIndexes(t, ctx, srv)
+		resolveWith(t, ctx, prev)
+		resolveWith(t, ctx, cur)
+		prev = cur
+	}
+
+	requireCachedGenerations(t, IndexURL(srv.URL, "x86_64"), map[cacheKey]struct{}{
+		rotationGeneration(srv, last-1): {},
+		rotationGeneration(srv, last):   {},
+	})
+}
+
+// resolution is the outcome of resolving pkg-0.
+type resolution struct {
+	Packages  []string
+	Conflicts []string
+}
+
+// resolve resolves pkg-0 with p and allArchs.
+func resolve(t *testing.T, ctx context.Context, p *PkgResolver, allArchs map[string][]NamedIndex) resolution {
+	t.Helper()
+
+	pkgs, conflicts, err := p.GetPackagesWithDependencies(ctx, []string{"pkg-0"}, allArchs)
+	if err != nil {
+		t.Errorf("resolve: %v", err)
+		return resolution{}
+	}
+
+	names := make([]string, 0, len(pkgs))
+	for _, pkg := range pkgs {
+		names = append(names, pkg.Filename())
+	}
+	return resolution{Packages: names, Conflicts: conflicts}
+}
+
+// TestConcurrentRolloverResolvesIdentically resolves concurrently over the
+// current and the previous generation while the index rolls over, so
+// evictions race lookups and fills. Every resolution through the caches must
+// match one built without them. Once the workers finish, the next rollover
+// leaves no entry built from an earlier generation. Run under -race to also
+// catch data races.
+func TestConcurrentRolloverResolvesIdentically(t *testing.T) {
+	srv, rotate := rotatingIndexServer(t, 300)
+	ctx := t.Context()
+
+	var gen atomic.Int64
+	const (
+		workers = 4
+		rounds  = 30
+	)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			var prev []NamedIndex
+			for range rounds {
+				rotate(int(gen.Add(1)))
+				cur, err := GetRepositoryIndexes(ctx, []string{srv.URL}, nil, "x86_64",
+					WithIgnoreSignatures(true), WithHTTPClient(srv.Client()))
+				if err != nil {
+					t.Errorf("fetch: %v", err)
+					return
+				}
+
+				for _, indexes := range [][]NamedIndex{prev, cur} {
+					if indexes == nil {
+						continue
+					}
+
+					// The multi-arch check of GetPackagesWithDependencies
+					// uses the disqualify cache, so the uncached resolution
+					// leaves allArchs nil. Both arches have the same index,
+					// so the check disqualifies nothing.
+					want := resolve(t, ctx, BuildPkgResolver(ctx, indexes), nil)
+					got := resolve(t, ctx, NewPkgResolver(ctx, indexes),
+						map[string][]NamedIndex{"x86_64": indexes, "aarch64": indexes})
+					if diff := cmp.Diff(want, got); diff != "" {
+						t.Errorf("cached resolution differs from uncached (-want, +got):\n%s", diff)
+					}
+				}
+				prev = cur
+			}
+		})
+	}
+	wg.Wait()
+
+	rotate(int(gen.Add(1)))
+	fetchIndexes(t, ctx, srv)
+
+	requireCachedGenerations(t, IndexURL(srv.URL, "x86_64"), map[cacheKey]struct{}{})
 }

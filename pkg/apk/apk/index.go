@@ -135,7 +135,11 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 			if err != nil {
 				return nil, fmt.Errorf("parsing %s: %w", asURL.Redacted(), err)
 			}
-			return NewNamedRepositoryWithIndex(repoName, repoRef.WithIndex(idx)), nil
+			return &namedRepositoryWithIndex{
+				name: repoName,
+				repo: repoRef.WithIndex(idx),
+				gen:  cacheKey{url: u, etag: etag},
+			}, nil
 		}
 
 		etag, ok := etagFromResponse(resp)
@@ -159,6 +163,9 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 		i.indexes.ForgetFunc(func(k cacheKey) bool {
 			return k.url == u && k.etag != etag
 		})
+		if !hit && err == nil {
+			forgetSupersededDerived(key)
+		}
 
 		return idx, err
 	} else {
@@ -179,7 +186,11 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 			if err != nil {
 				return nil, err
 			}
-			return NewNamedRepositoryWithIndex(repoName, repoRef.WithIndex(idx)), nil
+			return &namedRepositoryWithIndex{
+				name: repoName,
+				repo: repoRef.WithIndex(idx),
+				gen:  key,
+			}, nil
 		})
 		apkometrics.RecordIndexCacheAccess(cacheResult(hit))
 
@@ -187,6 +198,9 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 		i.indexes.ForgetFunc(func(k cacheKey) bool {
 			return k.url == u && k.modtime != key.modtime
 		})
+		if !hit && err == nil {
+			forgetSupersededDerived(key)
+		}
 
 		return idx, err
 	}
