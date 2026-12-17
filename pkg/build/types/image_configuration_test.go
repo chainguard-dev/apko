@@ -375,3 +375,47 @@ func TestValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateServiceBundle(t *testing.T) {
+	tests := []struct {
+		name     string
+		packages []string
+		want     []string
+	}{{
+		name:     "adds s6 when missing",
+		packages: []string{"busybox=1.37.0-r0"},
+		want:     []string{"busybox=1.37.0-r0", "s6"},
+	}, {
+		name:     "keeps exact s6 pin",
+		packages: []string{"busybox=1.37.0-r0", "s6=2.15.1.1-r1"},
+		want:     []string{"busybox=1.37.0-r0", "s6=2.15.1.1-r1"},
+	}, {
+		name:     "keeps s6 constraint",
+		packages: []string{"s6>=2.15"},
+		want:     []string{"s6>=2.15"},
+	}, {
+		name:     "keeps tagged s6",
+		packages: []string{"s6@local"},
+		want:     []string{"s6@local"},
+	}, {
+		name:     "does not match prefixed name",
+		packages: []string{"s6-rc=0.5.6.0-r0"},
+		want:     []string{"s6-rc=0.5.6.0-r0", "s6"},
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ic := types.ImageConfiguration{
+				Contents:   types.ImageContents{Packages: tt.packages},
+				Entrypoint: types.ImageEntrypoint{Type: "service-bundle"},
+			}
+			require.NoError(t, ic.Validate())
+			require.Equal(t, tt.want, ic.Contents.Packages)
+			require.Equal(t, "/bin/s6-svscan /sv", ic.Entrypoint.Command)
+
+			// A second Validate must not change the package list.
+			require.NoError(t, ic.Validate())
+			require.Equal(t, tt.want, ic.Contents.Packages)
+		})
+	}
+}

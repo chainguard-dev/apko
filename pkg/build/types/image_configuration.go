@@ -296,9 +296,18 @@ func (ic *ImageConfiguration) Validate() error {
 func (ic *ImageConfiguration) ValidateServiceBundle() error {
 	ic.Entrypoint.Command = "/bin/s6-svscan /sv"
 
-	// It's harmless to have a duplicate entry in /etc/apk/world,
-	// apk will fix it up when the fixate op happens.
-	ic.Contents.Packages = append(ic.Contents.Packages, "s6")
+	// Leave an existing s6 entry alone, so an exact pin keeps the package
+	// list fully pinned and running Validate again changes nothing.
+	hasS6 := slices.ContainsFunc(ic.Contents.Packages, func(pkg string) bool {
+		name, _, _ := strings.Cut(pkg, "@")
+		if i := strings.IndexAny(name, "=<>~"); i >= 0 {
+			name = name[:i]
+		}
+		return name == "s6"
+	})
+	if !hasS6 {
+		ic.Contents.Packages = append(ic.Contents.Packages, "s6")
+	}
 
 	return nil
 }
