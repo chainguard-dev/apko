@@ -271,12 +271,15 @@ func (rt *runtimeKeyDiscoveryBlockingRoundTripper) RoundTrip(req *http.Request) 
 	return nil, req.Context().Err()
 }
 
-func TestBuildLayerIncludesConfiguredRuntimeKeyringOnly(t *testing.T) {
+func TestBuildLayerIncludesBuildAndRuntimeRepositoryKeys(t *testing.T) {
 	t.Setenv("HTTP_AUTH", "")
 	t.Setenv("SOURCE_DATE_EPOCH", "1337")
 
 	buildKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
+	buildDER, err := x509.MarshalPKIXPublicKey(&buildKey.PublicKey)
+	require.NoError(t, err)
+	buildPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: buildDER})
 	runtimeSigningKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 	runtimeDER, err := x509.MarshalPKIXPublicKey(&runtimeSigningKey.PublicKey)
@@ -337,6 +340,7 @@ func TestBuildLayerIncludesConfiguredRuntimeKeyringOnly(t *testing.T) {
 	defer contents.Close()
 
 	keyFiles := map[string][]byte{}
+	var repositoriesFile string
 	tarReader := tar.NewReader(contents)
 	for {
 		header, err := tarReader.Next()
@@ -344,6 +348,11 @@ func TestBuildLayerIncludesConfiguredRuntimeKeyringOnly(t *testing.T) {
 			break
 		}
 		require.NoError(t, err)
+		if header.Name == "etc/apk/repositories" && header.Typeflag == tar.TypeReg {
+			data, err := io.ReadAll(tarReader)
+			require.NoError(t, err)
+			repositoriesFile = string(data)
+		}
 		if strings.HasPrefix(header.Name, "etc/apk/keys/") && header.Typeflag == tar.TypeReg {
 			data, err := io.ReadAll(tarReader)
 			require.NoError(t, err)
@@ -353,7 +362,10 @@ func TestBuildLayerIncludesConfiguredRuntimeKeyringOnly(t *testing.T) {
 
 	require.Equal(t, []byte(runtimeKey), keyFiles["etc/apk/keys/runtime-local.rsa.pub"])
 	require.Equal(t, runtimePEM, keyFiles["etc/apk/keys/runtime-only.rsa.pub"])
-	require.NotContains(t, keyFiles, "etc/apk/keys/build-only.rsa.pub")
+	require.Equal(t, buildPEM, keyFiles["etc/apk/keys/build-only.rsa.pub"])
+	require.Contains(t, repositoriesFile, localRepo)
+	require.Contains(t, repositoriesFile, "https://runtime.example/runtime-only")
+	require.NotContains(t, repositoriesFile, "https://build.example/build-only")
 }
 
 func TestRuntimeOnlyKeyDiscoveryFailureWarnsAndContinuesBuild(t *testing.T) {
