@@ -566,10 +566,17 @@ func (a *APK) WriteRuntimeKeys() error {
 	return nil
 }
 
-// AddRuntimeKeysFromKeyring makes explicitly configured keyring entries
-// available to runtime repositories. Callers pass the configured key files,
-// rather than the full build key map, so keys discovered only for build-time
-// repositories are not copied into the image.
+// AddRuntimeKeysFromBuildKeyring copies every key currently in the build
+// keyring (both discovered repository keys and explicitly configured keyring
+// entries) into the runtime keyring so they are written to /etc/apk/keys.
+func (a *APK) AddRuntimeKeysFromBuildKeyring() {
+	for id, data := range a.keyringSnapshot() {
+		a.addRuntimeKey(Key{ID: id, Bytes: data})
+	}
+}
+
+// AddRuntimeKeysFromKeyring copies only the specified configured key files
+// from the build keyring into the runtime keyring.
 func (a *APK) AddRuntimeKeysFromKeyring(keyFiles ...string) error {
 	keys := a.keyringSnapshot()
 	for _, keyFile := range keyFiles {

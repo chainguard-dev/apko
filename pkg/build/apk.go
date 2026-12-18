@@ -23,6 +23,15 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 )
 
+func (bc *Context) buildRepositories() []string {
+	return sets.List(
+		sets.New(bc.ic.Contents.BuildRepositories...).
+			Insert(bc.ic.Contents.Repositories...).
+			Insert(bc.o.ExtraBuildRepos...).
+			Insert(bc.o.ExtraRepos...),
+	)
+}
+
 func (bc *Context) postBuildSetApk(ctx context.Context) error {
 	// When building on top of base image, we add "artificial" apkindex to repositories that is
 	// stored in some temp path. After build is done we need to bring the repositories file to
@@ -30,45 +39,34 @@ func (bc *Context) postBuildSetApk(ctx context.Context) error {
 	//
 	// We do not include the build-time repositories here, because this is
 	// what defines the /etc/apk/repositories file in the final image.
-	runtimeRepoSet := sets.New(bc.ic.Contents.Repositories...).
-		Insert(bc.ic.Contents.RuntimeOnlyRepositories...).
-		Insert(bc.o.ExtraRepos...)
-	runtimeRepos := sets.List(runtimeRepoSet)
+	runtimeRepos := sets.List(
+		sets.New(bc.ic.Contents.Repositories...).
+			Insert(bc.ic.Contents.RuntimeOnlyRepositories...).
+			Insert(bc.o.ExtraRepos...),
+	)
 	if err := bc.apk.WriteRuntimeRepositories(ctx, runtimeRepos); err != nil {
 		return fmt.Errorf("failed to write apk repositories: %w", err)
 	}
 
-	// Include build-time repositories in key discovery so keys for packages
-	// installed during the build are written to /etc/apk/keys in the final
-	// image, even when those repositories are omitted from /etc/apk/repositories.
-	keyDiscoveryRepoSet := sets.New(bc.ic.Contents.BuildRepositories...).
-		Insert(bc.ic.Contents.Repositories...).
-		Insert(bc.o.ExtraBuildRepos...).
-		Insert(bc.o.ExtraRepos...)
-	keyDiscoveryRepos := sets.List(keyDiscoveryRepoSet)
-	if err := bc.apk.InitRuntimeKeys(ctx, keyDiscoveryRepos...); err != nil {
-		return fmt.Errorf("failed to initialize runtime repository keys: %w", err)
-	}
+	// Copy the keys already loaded for build-time and regular repositories
+	// (including build_repositories, extra build repositories, and configured
+	// keyring entries) into the runtime keyring so they are written to
+	// /etc/apk/keys without repeating key discovery.
+	bc.apk.AddRuntimeKeysFromBuildKeyring()
 
 	// Runtime-only repositories are not needed to build the image. Their key
 	// discovery must not make builds fail or wait through the retry policy used
 	// for build-time repositories.
+	buildRepoSet := sets.New(bc.buildRepositories()...)
 	var runtimeOnlyRepos []string
 	for _, repo := range sets.List(sets.New(bc.ic.Contents.RuntimeOnlyRepositories...)) {
-		if keyDiscoveryRepoSet.Has(repo) {
+		if buildRepoSet.Has(repo) {
 			continue
 		}
 		runtimeOnlyRepos = append(runtimeOnlyRepos, repo)
 	}
 	if err := bc.apk.InitRuntimeOnlyKeys(ctx, runtimeOnlyRepos...); err != nil {
 		return fmt.Errorf("failed to initialize runtime-only repository keys: %w", err)
-	}
-
-	if len(runtimeRepos) > 0 || len(keyDiscoveryRepos) > 0 {
-		keyring := sets.List(sets.New(bc.ic.Contents.Keyring...).Insert(bc.o.ExtraKeyFiles...))
-		if err := bc.apk.AddRuntimeKeysFromKeyring(keyring...); err != nil {
-			return fmt.Errorf("failed to add configured runtime repository keys: %w", err)
-		}
 	}
 
 	if err := bc.apk.WriteRuntimeKeys(); err != nil {
@@ -88,12 +86,7 @@ func (bc *Context) initializeApk(ctx context.Context) error {
 	//
 	// We do not include the runtime-only repositories here, because those repos
 	// should not be used at build time.
-	buildRepos := sets.List(
-		sets.New(bc.ic.Contents.BuildRepositories...).
-			Insert(bc.ic.Contents.Repositories...).
-			Insert(bc.o.ExtraBuildRepos...).
-			Insert(bc.o.ExtraRepos...),
-	)
+	buildRepos := bc.buildRepositories()
 	if err := bc.apk.InitDB(ctx, buildRepos...); err != nil {
 		return fmt.Errorf("failed to initialize apk database: %w", err)
 	}

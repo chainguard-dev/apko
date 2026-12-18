@@ -271,68 +271,8 @@ func (rt *runtimeKeyDiscoveryBlockingRoundTripper) RoundTrip(req *http.Request) 
 	return nil, req.Context().Err()
 }
 
-func TestBuildLayerIncludesBuildAndRuntimeRepositoryKeys(t *testing.T) {
-	t.Setenv("HTTP_AUTH", "")
-	t.Setenv("SOURCE_DATE_EPOCH", "1337")
-
-	buildKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	buildDER, err := x509.MarshalPKIXPublicKey(&buildKey.PublicKey)
-	require.NoError(t, err)
-	buildPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: buildDER})
-	runtimeSigningKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	runtimeDER, err := x509.MarshalPKIXPublicKey(&runtimeSigningKey.PublicKey)
-	require.NoError(t, err)
-	runtimePEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: runtimeDER})
-	runtimeKey := rsaPublicKeyPEM(t)
-	keyFile := filepath.Join(t.TempDir(), "runtime-local.rsa.pub")
-	require.NoError(t, os.WriteFile(keyFile, []byte(runtimeKey), 0o644))
-
-	jwks, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &buildKey.PublicKey, KeyID: "build-only"}}})
-	require.NoError(t, err)
-	runtimeJWKS, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &runtimeSigningKey.PublicKey, KeyID: "runtime-only"}}})
-	require.NoError(t, err)
-	transport := runtimeKeyDiscoveryRoundTripper(func(req *http.Request) (*http.Response, error) {
-		var body string
-		switch req.URL.Host + req.URL.Path {
-		case "build.example/build-only/apk-configuration":
-			body = `{"jwks_uri":"https://build.example/build-only/jwks"}`
-		case "build.example/build-only/jwks":
-			body = string(jwks)
-		case "runtime.example/runtime-only/apk-configuration":
-			body = `{"jwks_uri":"https://keys.example/runtime-only/jwks"}`
-		case "keys.example/runtime-only/jwks":
-			body = string(runtimeJWKS)
-		default:
-			return nil, fmt.Errorf("unexpected request to %s", req.URL)
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Status:     "200 OK",
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader(body)),
-			Request:    req,
-		}, nil
-	})
-
-	localRepo := filepath.Join(t.TempDir(), "local-repo")
-	imageConfig := types.ImageConfiguration{Contents: types.ImageContents{
-		BuildRepositories:       []string{"https://build.example/build-only"},
-		RuntimeOnlyRepositories: []string{"https://runtime.example/runtime-only"},
-		Repositories:            []string{localRepo},
-		Keyring:                 []string{keyFile},
-	}}
-	bc, err := New(t.Context(), apkfs.NewMemFS(),
-		WithImageConfiguration(imageConfig),
-		WithJWKSAllowedOrigins("https://keys.example"),
-		WithTransport(transport),
-		WithCache(t.TempDir(), false, apk.NewCache(false)),
-		WithPreResolvedPackages([]apk.PackageContents{}),
-		WithArch(types.ParseArchitecture("amd64")),
-	)
-	require.NoError(t, err)
-
+func extractLayerAPKConfig(t *testing.T, bc *Context) (map[string][]byte, string) {
+	t.Helper()
 	_, layer, err := bc.BuildLayer(context.Background())
 	require.NoError(t, err)
 	contents, err := layer.Uncompressed()
@@ -359,13 +299,177 @@ func TestBuildLayerIncludesBuildAndRuntimeRepositoryKeys(t *testing.T) {
 			keyFiles[header.Name] = data
 		}
 	}
+	return keyFiles, repositoriesFile
+}
+
+func TestBuildLayerIncludesBuildAndRuntimeRepositoryKeys(t *testing.T) {
+	t.Setenv("HTTP_AUTH", "")
+	t.Setenv("SOURCE_DATE_EPOCH", "1337")
+
+	buildKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	buildDER, err := x509.MarshalPKIXPublicKey(&buildKey.PublicKey)
+	require.NoError(t, err)
+	buildPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: buildDER})
+
+	extraBuildKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	extraBuildDER, err := x509.MarshalPKIXPublicKey(&extraBuildKey.PublicKey)
+	require.NoError(t, err)
+	extraBuildPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: extraBuildDER})
+
+	runtimeSigningKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	runtimeDER, err := x509.MarshalPKIXPublicKey(&runtimeSigningKey.PublicKey)
+	require.NoError(t, err)
+	runtimePEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: runtimeDER})
+
+	runtimeKey := rsaPublicKeyPEM(t)
+	keyFile := filepath.Join(t.TempDir(), "runtime-local.rsa.pub")
+	require.NoError(t, os.WriteFile(keyFile, []byte(runtimeKey), 0o644))
+
+	jwks, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &buildKey.PublicKey, KeyID: "build-only"}}})
+	require.NoError(t, err)
+	extraBuildJWKS, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &extraBuildKey.PublicKey, KeyID: "extra-build"}}})
+	require.NoError(t, err)
+	runtimeJWKS, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &runtimeSigningKey.PublicKey, KeyID: "runtime-only"}}})
+	require.NoError(t, err)
+
+	var mu sync.Mutex
+	hits := map[string]int{}
+	transport := runtimeKeyDiscoveryRoundTripper(func(req *http.Request) (*http.Response, error) {
+		target := req.URL.Host + req.URL.Path
+		mu.Lock()
+		hits[target]++
+		mu.Unlock()
+		var body string
+		switch target {
+		case "build.example/build-only/apk-configuration":
+			body = `{"jwks_uri":"https://build.example/build-only/jwks"}`
+		case "build.example/build-only/jwks":
+			body = string(jwks)
+		case "build.example/extra-build/apk-configuration":
+			body = `{"jwks_uri":"https://build.example/extra-build/jwks"}`
+		case "build.example/extra-build/jwks":
+			body = string(extraBuildJWKS)
+		case "runtime.example/runtime-only/apk-configuration":
+			body = `{"jwks_uri":"https://keys.example/runtime-only/jwks"}`
+		case "keys.example/runtime-only/jwks":
+			body = string(runtimeJWKS)
+		default:
+			return nil, fmt.Errorf("unexpected request to %s", req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})
+
+	localRepo := filepath.Join(t.TempDir(), "local-repo")
+	imageConfig := types.ImageConfiguration{Contents: types.ImageContents{
+		BuildRepositories:       []string{"https://build.example/build-only"},
+		RuntimeOnlyRepositories: []string{"https://runtime.example/runtime-only"},
+		Repositories:            []string{localRepo},
+		Keyring:                 []string{keyFile},
+	}}
+	// Intentionally omit WithCache so duplicate key discovery for build repos
+	// would show up as extra HTTP requests.
+	bc, err := New(t.Context(), apkfs.NewMemFS(),
+		WithImageConfiguration(imageConfig),
+		WithExtraBuildRepos([]string{"https://build.example/extra-build"}),
+		WithJWKSAllowedOrigins("https://keys.example"),
+		WithTransport(transport),
+		WithPreResolvedPackages([]apk.PackageContents{}),
+		WithArch(types.ParseArchitecture("amd64")),
+	)
+	require.NoError(t, err)
+
+	keyFiles, repositoriesFile := extractLayerAPKConfig(t, bc)
 
 	require.Equal(t, []byte(runtimeKey), keyFiles["etc/apk/keys/runtime-local.rsa.pub"])
 	require.Equal(t, runtimePEM, keyFiles["etc/apk/keys/runtime-only.rsa.pub"])
 	require.Equal(t, buildPEM, keyFiles["etc/apk/keys/build-only.rsa.pub"])
+	require.Equal(t, extraBuildPEM, keyFiles["etc/apk/keys/extra-build.rsa.pub"])
 	require.Contains(t, repositoriesFile, localRepo)
 	require.Contains(t, repositoriesFile, "https://runtime.example/runtime-only")
 	require.NotContains(t, repositoriesFile, "https://build.example/build-only")
+	require.NotContains(t, repositoriesFile, "https://build.example/extra-build")
+	require.Equal(t, 1, hits["build.example/build-only/jwks"])
+	require.Equal(t, 1, hits["build.example/extra-build/jwks"])
+}
+
+func TestBuildLayerRuntimeOnlyKeyConflictPreservesBuildKey(t *testing.T) {
+	t.Setenv("HTTP_AUTH", "")
+	t.Setenv("SOURCE_DATE_EPOCH", "1337")
+
+	buildKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	buildDER, err := x509.MarshalPKIXPublicKey(&buildKey.PublicKey)
+	require.NoError(t, err)
+	buildPEM := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: buildDER})
+
+	configuredKey := rsaPublicKeyPEM(t)
+	keyFile := filepath.Join(t.TempDir(), "configured.rsa.pub")
+	require.NoError(t, os.WriteFile(keyFile, []byte(configuredKey), 0o644))
+
+	conflictKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	otherKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	buildJWKS, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &buildKey.PublicKey, KeyID: "shared"}}})
+	require.NoError(t, err)
+	runtimeJWKS, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+		{Key: &otherKey.PublicKey, KeyID: "other"},
+		{Key: &conflictKey.PublicKey, KeyID: "shared"},
+	}})
+	require.NoError(t, err)
+
+	transport := runtimeKeyDiscoveryRoundTripper(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch req.URL.Host + req.URL.Path {
+		case "build.example/repo/apk-configuration":
+			body = `{"jwks_uri":"https://build.example/repo/jwks"}`
+		case "build.example/repo/jwks":
+			body = string(buildJWKS)
+		case "runtime.example/repo/apk-configuration":
+			body = `{"jwks_uri":"https://runtime.example/repo/jwks"}`
+		case "runtime.example/repo/jwks":
+			body = string(runtimeJWKS)
+		default:
+			return nil, fmt.Errorf("unexpected request to %s", req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})
+
+	imageConfig := types.ImageConfiguration{Contents: types.ImageContents{
+		BuildRepositories:       []string{"https://build.example/repo"},
+		RuntimeOnlyRepositories: []string{"https://runtime.example/repo"},
+		Keyring:                 []string{keyFile},
+	}}
+	bc, err := New(t.Context(), apkfs.NewMemFS(),
+		WithImageConfiguration(imageConfig),
+		WithTransport(transport),
+		WithPreResolvedPackages([]apk.PackageContents{}),
+		WithArch(types.ParseArchitecture("amd64")),
+	)
+	require.NoError(t, err)
+
+	keyFiles, repositoriesFile := extractLayerAPKConfig(t, bc)
+
+	require.Equal(t, buildPEM, keyFiles["etc/apk/keys/shared.rsa.pub"])
+	require.Equal(t, []byte(configuredKey), keyFiles["etc/apk/keys/configured.rsa.pub"])
+	require.NotContains(t, keyFiles, "etc/apk/keys/other.rsa.pub")
+	require.Equal(t, "https://runtime.example/repo", strings.TrimSpace(repositoriesFile))
 }
 
 func TestRuntimeOnlyKeyDiscoveryFailureWarnsAndContinuesBuild(t *testing.T) {
