@@ -899,7 +899,7 @@ func (p *PkgResolver) GetPackageWithDependencies(ctx context.Context, pkgName st
 	}
 
 	pin := cachedResolvePackageNameVersionPin(pkgName).pin
-	deps, conflicts, err := p.getPackageDependencies(ctx, pkg, pin, parents, localExisting, existingOrigins, dq)
+	deps, conflicts, err := p.getPackageDependencies(ctx, pkg, pin, parents, localExisting, existingOrigins, dq, nil)
 	if err != nil {
 		return nil, nil, nil, &DepError{pkg, err}
 	}
@@ -1028,7 +1028,7 @@ func (p *PkgResolver) resolvePackage(pkgName string, dq map[*RepositoryPackage]s
 // It might change the order of install.
 // In other words, this _should_ be a DAG (acyclical), but because the packages
 // are just listing dependencies in text, it might be cyclical. We need to be careful of that.
-func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *RepositoryPackage, allowPin string, parents map[string]bool, existing map[string]*RepositoryPackage, existingOrigins originVersions, dq map[*RepositoryPackage]string) (dependencies []*RepositoryPackage, conflicts []string, err error) {
+func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *RepositoryPackage, allowPin string, parents map[string]bool, existing map[string]*RepositoryPackage, existingOrigins originVersions, dq map[*RepositoryPackage]string, pending []string) (dependencies []*RepositoryPackage, conflicts []string, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, context.Cause(ctx)
 	}
@@ -1049,6 +1049,11 @@ func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *Repositor
 	if err := p.constrain(constraints, dq); err != nil {
 		return nil, nil, fmt.Errorf("constraining deps: %w", err)
 	}
+
+	// The dependencies here that name a package are walked after some of
+	// their siblings' subtrees. Pass them down, so a virtual in those
+	// subtrees does not take a provider that rules all of them out.
+	pending = p.appendPendingDeps(pending, pkg, constraints, myProvides, existing)
 
 	for len(constraints) != 0 {
 		options := map[string][]*repositoryPackage{}
@@ -1191,6 +1196,9 @@ func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *Repositor
 		if best == nil {
 			return nil, nil, &ConstraintError{name, fmt.Errorf("could not find package for %q", name)}
 		}
+		if alt := p.providerForPendingDep(best, pkgs, name, pending, allowPin, dq, existing, existingOrigins); alt != nil {
+			best = alt
+		}
 
 		depPkg := best.RepositoryPackage
 		p.disqualifyConflicts(depPkg, dq)
@@ -1208,7 +1216,7 @@ func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *Repositor
 			return nil, nil, err
 		}
 
-		subDeps, confs, err := p.getPackageDependencies(ctx, depPkg, allowPin, childParents, existing, existingOrigins, dq)
+		subDeps, confs, err := p.getPackageDependencies(ctx, depPkg, allowPin, childParents, existing, existingOrigins, dq, pending)
 		if err != nil {
 			return nil, nil, &ConstraintError{name, &DepError{depPkg, err}}
 		}
@@ -1222,6 +1230,95 @@ func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *Repositor
 		}
 	}
 	return dependencies, conflicts, nil
+}
+
+// appendPendingDeps returns pending plus those of pkg's dependencies that name
+// a package, rather than only a virtual such as a soname, and are not
+// selected or installed yet.
+func (p *PkgResolver) appendPendingDeps(pending []string, pkg *RepositoryPackage, deps []string, myProvides map[string]bool, existing map[string]*RepositoryPackage) []string {
+	var add []string
+	for _, dep := range deps {
+		if strings.HasPrefix(dep, "!") || myProvides[dep] {
+			continue
+		}
+		name := cachedResolvePackageNameVersionPin(dep).Name
+		if name == pkg.Name || myProvides[name] {
+			continue
+		}
+		if _, ok := p.selected[name]; ok {
+			continue
+		}
+		if _, ok := existing[name]; ok {
+			continue
+		}
+		all, ok := p.candidates(name)
+		if !ok || !slices.ContainsFunc(all, func(r *repositoryPackage) bool { return r.Name == name }) {
+			continue
+		}
+		add = append(add, dep)
+	}
+	if len(add) == 0 {
+		return pending
+	}
+	slices.Sort(add)
+	return slices.Concat(pending, add)
+}
+
+// providerForPendingDep returns the provider to use instead of best for the
+// virtual name, or nil to keep best. If picking best would disqualify every
+// remaining candidate of a pending dependency, that dependency could no longer
+// be resolved; when some of its candidates also provide name, the best of
+// those is returned instead.
+func (p *PkgResolver) providerForPendingDep(best *repositoryPackage, pkgs []*repositoryPackage, name string, pending []string, allowPin string, dq map[*RepositoryPackage]string, existing map[string]*RepositoryPackage, existingOrigins originVersions) *repositoryPackage {
+	if len(pending) == 0 || slices.ContainsFunc(pkgs, func(r *repositoryPackage) bool { return r.Name == name }) {
+		// Nothing pending, or not a virtual.
+		return nil
+	}
+	for _, dep := range pending {
+		c := cachedResolvePackageNameVersionPin(dep)
+		if _, ok := p.selected[c.Name]; ok {
+			continue
+		}
+		if _, ok := existing[c.Name]; ok {
+			continue
+		}
+		all, _ := p.candidates(c.Name)
+		cands := filterPackages(all, dq,
+			withVersion(c.Version, c.dep),
+			withAllowPin(allowPin),
+		)
+		if len(cands) == 0 || slices.Contains(cands, best) {
+			continue
+		}
+		if slices.ContainsFunc(cands, func(r *repositoryPackage) bool { return !p.wouldDisqualify(best.RepositoryPackage, r) }) {
+			continue
+		}
+		alts := slices.DeleteFunc(slices.Clone(cands), func(r *repositoryPackage) bool { return !slices.Contains(pkgs, r) })
+		if len(alts) != 0 {
+			// Rank them as resolving the pending dependency would.
+			return slices.MinFunc(alts, p.comparePackages(nil, c.Name, existing, existingOrigins, ""))
+		}
+	}
+	return nil
+}
+
+// wouldDisqualify reports whether disqualifyConflicts(pkg) would disqualify
+// other.
+func (p *PkgResolver) wouldDisqualify(pkg *RepositoryPackage, other *repositoryPackage) bool {
+	if other.RepositoryPackage == pkg {
+		return false
+	}
+	for _, prov := range pkg.Provides {
+		constraint := cachedResolvePackageNameVersionPin(prov)
+		providers, ok := p.candidates(constraint.Name)
+		if !ok || !slices.Contains(providers, other) {
+			continue
+		}
+		if p.conflictingVersion(constraint, other) {
+			return true
+		}
+	}
+	return false
 }
 
 func cachedParseVersion(version string) (Version, error) {
