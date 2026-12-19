@@ -698,8 +698,7 @@ func TestCompareVersion(t *testing.T) {
 		{"1.39", greater, "0.9"},
 		{"0.9", less, "2.61-r2"},
 		{"2.61-r2", less, "4.5.14"},
-		// TODO(kaniini): Fix 4.5.14 > 4.09
-		// {"4.5.14", greater, "4.09-r1"},
+		{"4.5.14", greater, "4.09-r1"},
 		{"4.09-r1", greater, "1.3.1"},
 		{"1.3.1", less, "1.3.2-r3"},
 		{"1.3.2-r3", less, "1.6.8_p12-r1"},
@@ -836,6 +835,11 @@ func TestCompareVersion(t *testing.T) {
 		{"0.14.0-r3", less, "0.15.0-r0"},
 		{"0.14.0", less, "0.15.0"},
 		{"0.14", less, "0.15.0"},
+		{"8.2.0", less, "8.2.001"},
+		{"8.2.0015", less, "8.2.002"},
+		{"1.05", less, "1.1"},
+		{"1.0", less, "1.00"},
+		{"1.010", greater, "1.01"},
 	}
 	for _, tt := range tests {
 		var exp string
