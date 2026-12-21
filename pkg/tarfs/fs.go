@@ -168,19 +168,26 @@ func (m *memFS) WriteHeader(hdr tar.Header, tfs fs.FS, pkg *apk.Package) (bool, 
 			}
 		}
 
-		installed, err := m.writeHeader(hdr.Name, te)
+		anode, err := m.writeHeader(hdr.Name, te)
 		if err != nil {
 			return false, fmt.Errorf("writing header for %q: %w", hdr.Name, err)
 		}
+		installed := anode != nil
 
-		for k, v := range hdr.PAXRecords {
-			if !strings.HasPrefix(k, xattrTarPAXRecordsPrefix) {
-				continue
+		// An entry's xattrs apply only to a regular file it installed. An
+		// entry that was not installed leaves the path to its owner. They are
+		// set on the node the entry created, not through its path: SetXattr
+		// resolves symlinks, and the node is a link when the header's mode
+		// carries the symlink type bits, whatever its typeflag.
+		if installed && hdr.Typeflag == tar.TypeReg {
+			anode.mu.Lock()
+			for k, v := range hdr.PAXRecords {
+				if !strings.HasPrefix(k, xattrTarPAXRecordsPrefix) {
+					continue
+				}
+				anode.xattrs[strings.TrimPrefix(k, xattrTarPAXRecordsPrefix)] = []byte(v)
 			}
-			attrName := strings.TrimPrefix(k, xattrTarPAXRecordsPrefix)
-			if err := m.SetXattr(hdr.Name, attrName, []byte(v)); err != nil {
-				return false, fmt.Errorf("error setting xattr %s on %s: %w", attrName, hdr.Name, err)
-			}
+			anode.mu.Unlock()
 		}
 
 		return installed, nil
@@ -450,17 +457,19 @@ func (m *memFS) openFile(name string, flag int, perm fs.FileMode, linkCount int)
 	return newMemFile(anode, name, m, flag), nil
 }
 
-func (m *memFS) writeHeader(name string, te tarEntry) (bool, error) {
+// writeHeader installs the entry at name and returns the node it created. It
+// returns a nil node when the entry is not installed.
+func (m *memFS) writeHeader(name string, te tarEntry) (*node, error) {
 	parent := filepath.Dir(name)
 	base := filepath.Base(name)
 
 	parentAnode, err := m.getNode(parent)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 
 	if !parentAnode.dir {
-		return false, fmt.Errorf("parent is not a directory")
+		return nil, fmt.Errorf("parent is not a directory")
 	}
 	if parentAnode.children == nil {
 		parentAnode.children = map[string]*node{}
@@ -481,14 +490,14 @@ func (m *memFS) writeHeader(name string, te tarEntry) (bool, error) {
 			te:         &te,
 		}
 		parentAnode.children[base] = anode
-		return true, nil
+		return anode, nil
 	}
 
 	want, got := te, existing.te
 
 	if got == nil {
 		if existing.data == nil {
-			return false, fmt.Errorf("conflicting file for %q has no tar entry", name)
+			return nil, fmt.Errorf("conflicting file for %q has no tar entry", name)
 		}
 
 		// This can happen when go-apk's InitKeyring conflicts with alpine-keys.
@@ -499,20 +508,20 @@ func (m *memFS) writeHeader(name string, te tarEntry) (bool, error) {
 		checksum := h.Sum(nil)
 
 		if bytes.Equal(want.checksum, checksum) {
-			return false, nil
+			return nil, nil
 		}
 
-		return false, fmt.Errorf("conflicting file for %q with checksum %x, existing has checksum %x", name, want.checksum, checksum)
+		return nil, fmt.Errorf("conflicting file for %q with checksum %x, existing has checksum %x", name, want.checksum, checksum)
 	}
 
 	// Files have the same checksum, that's fine.
 	if bytes.Equal(got.checksum, want.checksum) {
-		return false, nil
+		return nil, nil
 	}
 
 	// If the existing file's package replaces the package we want to install, we don't need to write this file.
 	if slices.Contains(got.pkg.Replaces, want.pkg.Name) {
-		return false, nil
+		return nil, nil
 	}
 
 	// Otherwise, determine if the package we are installing replaces the existing package.
@@ -523,7 +532,7 @@ func (m *memFS) writeHeader(name string, te tarEntry) (bool, error) {
 
 	// At this point we know the files conflict, but it's okay if this file replaces that one.
 	if !sameOrigin && !replaces {
-		return false, apk.FileConflictError{
+		return nil, apk.FileConflictError{
 			Path: name,
 			Origins: map[string]string{
 				got.pkg.Name:  got.pkg.Origin,
@@ -545,7 +554,7 @@ func (m *memFS) writeHeader(name string, te tarEntry) (bool, error) {
 	parentAnode.children[base] = anode
 
 	// If we got here, they're different, but want replaces got, so it's all cool.
-	return true, nil
+	return anode, nil
 }
 
 func (m *memFS) ReadFile(name string) ([]byte, error) {

@@ -483,3 +483,140 @@ func TestTarFSWriteHeaderKeepsSymlinkToDirectory(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, xattrs, "the header's xattrs are not applied to the target directory")
 }
+
+// TestTarFSWriteHeaderAppliesXattrsOnlyWhenInstalled writes a second package's
+// file over a path another package already owns. When the entry is not
+// installed, none of its xattrs reach the owner's file. When it is, the file
+// carries the entry's xattrs and none of the owner's.
+func TestTarFSWriteHeaderAppliesXattrsOnlyWhenInstalled(t *testing.T) {
+	const path = "usr/bin/tool"
+	content := []byte("same bytes")
+	header := func(data []byte, xattrs map[string]string) tar.Header {
+		sum := sha1.Sum(data) //nolint:gosec // apk checksums are SHA-1
+		pax := map[string]string{"APK-TOOLS.checksum.SHA1": hex.EncodeToString(sum[:])}
+		for k, v := range xattrs {
+			pax["SCHILY.xattr."+k] = v
+		}
+		return tar.Header{Name: path, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(data)), PAXRecords: pax}
+	}
+	capability := map[string]string{"security.capability": "caps"}
+
+	for _, tc := range []struct {
+		name      string
+		owner     *apk.Package
+		second    *apk.Package
+		data      []byte
+		conflict  bool
+		installed bool
+	}{{
+		name:   "same content from another origin",
+		owner:  &apk.Package{Name: "tool", Origin: "tool"},
+		second: &apk.Package{Name: "other", Origin: "other"},
+		data:   content,
+	}, {
+		name:   "owner replaces the second package",
+		owner:  &apk.Package{Name: "tool", Origin: "tool", Replaces: []string{"other"}},
+		second: &apk.Package{Name: "other", Origin: "other"},
+		data:   []byte("different bytes"),
+	}, {
+		name:     "different content from another origin",
+		owner:    &apk.Package{Name: "tool", Origin: "tool"},
+		second:   &apk.Package{Name: "other", Origin: "other"},
+		data:     []byte("different bytes"),
+		conflict: true,
+	}, {
+		name:      "second package replaces the owner",
+		owner:     &apk.Package{Name: "tool", Origin: "tool"},
+		second:    &apk.Package{Name: "other", Origin: "other", Replaces: []string{"tool"}},
+		data:      []byte("different bytes"),
+		installed: true,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tfs := tarfs.New()
+			require.NoError(t, tfs.MkdirAll("usr/bin", 0o755))
+
+			installed, err := tfs.WriteHeader(header(content, map[string]string{"user.owner": "tool"}), nil, tc.owner)
+			require.NoError(t, err)
+			require.True(t, installed)
+
+			installed, err = tfs.WriteHeader(header(tc.data, capability), nil, tc.second)
+			if tc.conflict {
+				var conflict apk.FileConflictError
+				require.ErrorAs(t, err, &conflict)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.installed, installed)
+
+			want := map[string][]byte{"user.owner": []byte("tool")}
+			if tc.installed {
+				want = map[string][]byte{"security.capability": []byte("caps")}
+			}
+			xattrs, err := tfs.ListXattrs(path)
+			require.NoError(t, err)
+			require.Equal(t, want, xattrs)
+		})
+	}
+}
+
+// TestTarFSWriteHeaderSkipsXattrsOfSymlinkEntry installs an entry that carries
+// xattrs and resolves as a symlink to another package's file. None reach the
+// target.
+func TestTarFSWriteHeaderSkipsXattrsOfSymlinkEntry(t *testing.T) {
+	checksum := func(data string) string {
+		sum := sha1.Sum([]byte(data)) //nolint:gosec // apk checksums are SHA-1
+		return hex.EncodeToString(sum[:])
+	}
+
+	for _, tc := range []struct {
+		name     string
+		typeflag byte
+		mode     int64
+	}{{
+		name:     "symlink entry",
+		typeflag: tar.TypeSymlink,
+		mode:     0o777,
+	}, {
+		// Header.FileInfo reads the file type from the mode bits as well as
+		// the typeflag, so this entry becomes a link node too.
+		name:     "regular file entry with symlink mode bits",
+		typeflag: tar.TypeReg,
+		mode:     0o120777,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			tfs := tarfs.New()
+			require.NoError(t, tfs.MkdirAll("usr/bin", 0o755))
+
+			installed, err := tfs.WriteHeader(tar.Header{
+				Name:       "usr/bin/tool",
+				Typeflag:   tar.TypeReg,
+				Mode:       0o755,
+				Size:       int64(len("same bytes")),
+				PAXRecords: map[string]string{"APK-TOOLS.checksum.SHA1": checksum("same bytes")},
+			}, nil, &apk.Package{Name: "tool", Origin: "tool"})
+			require.NoError(t, err)
+			require.True(t, installed)
+
+			installed, err = tfs.WriteHeader(tar.Header{
+				Name:     "usr/bin/alias",
+				Typeflag: tc.typeflag,
+				Linkname: "tool",
+				Mode:     tc.mode,
+				PAXRecords: map[string]string{
+					"APK-TOOLS.checksum.SHA1":          checksum("tool"),
+					"SCHILY.xattr.security.capability": "caps",
+				},
+			}, nil, &apk.Package{Name: "other", Origin: "other"})
+			require.NoError(t, err)
+			require.True(t, installed)
+
+			target, err := tfs.Readlink("usr/bin/alias")
+			require.NoError(t, err)
+			require.Equal(t, "tool", target)
+
+			xattrs, err := tfs.ListXattrs("usr/bin/tool")
+			require.NoError(t, err)
+			require.Empty(t, xattrs, "the entry's xattrs are not applied to its target")
+		})
+	}
+}
