@@ -22,12 +22,59 @@ import (
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/chainguard-dev/clog"
 	"github.com/stretchr/testify/require"
 )
+
+func TestIndexCacheVerificationPolicy(t *testing.T) {
+	key := newTestIndexKey(t)
+	keys := map[string][]byte{key.name: key.pub}
+	other := map[string][]byte{key.name: newTestIndexKey(t).pub}
+	unsigned := unsignedTestIndex(t, scanTestPackages(1))
+	signed := signTestIndex(t, key, unsigned)
+	for _, local := range []bool{true, false} {
+		for _, tc := range []struct {
+			name       string
+			body       []byte
+			exempt     bool
+			secondKeys map[string][]byte
+			wantErr    string
+		}{
+			{"exemption", unsigned, true, keys, "failed to find key name"},
+			{"rotated key", signed, false, other, "signature verification failed"},
+		} {
+			t.Run(fmt.Sprintf("local=%t/%s", local, tc.name), func(t *testing.T) {
+				var repo string
+				opts := &indexOpts{}
+				if local {
+					repo = t.TempDir()
+					path := IndexURL(repo, "x86_64")
+					require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+					require.NoError(t, os.WriteFile(path, tc.body, 0o600))
+				} else {
+					srv, _ := serveIndex(t, tc.body, "v1", "", "")
+					repo, opts.httpClient = srv.URL, srv.Client()
+				}
+				cache := newIndexCache(4)
+				if tc.exempt {
+					opts.noSignatureIndexes = []string{repo}
+				}
+				_, err := cache.get(t.Context(), "", repo, keys, "x86_64", opts)
+				require.NoError(t, err)
+				opts.noSignatureIndexes = nil
+				_, err = cache.get(t.Context(), "", repo, tc.secondKeys, "x86_64", opts)
+				require.ErrorContains(t, err, tc.wantErr)
+			})
+		}
+	}
+}
 
 func TestSortSignaturesByStrength(t *testing.T) {
 	sigs := []Signature{
@@ -48,14 +95,15 @@ func TestSortSignaturesByStrength(t *testing.T) {
 }
 
 // signTestIndexWith prepends a signature segment carrying one entry per
-// (name, digest) pair, each a PKCS#1 v1.5 signature over index by key.
+// (name, digest) pair, each a PKCS#1 v1.5 signature over index by the corresponding signer.
 // corrupt names the entries whose signature bytes are flipped.
-func signTestIndexWith(t *testing.T, key testIndexKey, index []byte, entries []crypto.Hash, corrupt map[crypto.Hash]bool) []byte {
+func signTestIndexWith(t *testing.T, signers map[crypto.Hash]testIndexKey, index []byte, entries []crypto.Hash, corrupt map[crypto.Hash]bool) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gw)
 	for _, h := range entries {
+		key := signers[h]
 		hh := h.New()
 		_, _ = hh.Write(index)
 		sig, err := rsa.SignPKCS1v15(rand.Reader, key.priv, h, hh.Sum(nil))
@@ -80,27 +128,43 @@ func signTestIndexWith(t *testing.T, key testIndexKey, index []byte, entries []c
 func TestVerifyIndexSignatureOrder(t *testing.T) {
 	key := newTestIndexKey(t)
 	keys := map[string][]byte{key.name: key.pub}
+	unknown := newTestIndexKey(t)
+	unknown.name = "unknown.rsa.pub"
 	index := unsignedTestIndex(t, scanTestPackages(2))
 	const u = "https://example.invalid/x86_64/APKINDEX.tar.gz"
 
 	for name, tc := range map[string]struct {
-		entries  []crypto.Hash
-		corrupt  map[crypto.Hash]bool
-		wantErr  bool
-		wantWarn bool
+		entries         []crypto.Hash
+		corrupt         map[crypto.Hash]bool
+		wantErr         bool
+		wantWarn        bool
+		attemptedRSA256 bool
+		unknownRSA256   bool
 	}{
 		"rsa256 only":                {entries: []crypto.Hash{crypto.SHA256}},
 		"sha1 listed first, both ok": {entries: []crypto.Hash{crypto.SHA1, crypto.SHA256}},
 		"sha1 only":                  {entries: []crypto.Hash{crypto.SHA1}, wantWarn: true},
-		"rsa256 corrupt, sha1 ok":    {entries: []crypto.Hash{crypto.SHA256, crypto.SHA1}, corrupt: map[crypto.Hash]bool{crypto.SHA256: true}, wantWarn: true},
+		"unknown rsa256, known sha1": {entries: []crypto.Hash{crypto.SHA256, crypto.SHA1}, unknownRSA256: true, wantWarn: true, attemptedRSA256: false},
+		"rsa256 corrupt, sha1 ok":    {entries: []crypto.Hash{crypto.SHA256, crypto.SHA1}, corrupt: map[crypto.Hash]bool{crypto.SHA256: true}, wantWarn: true, attemptedRSA256: true},
 		"both corrupt":               {entries: []crypto.Hash{crypto.SHA256, crypto.SHA1}, corrupt: map[crypto.Hash]bool{crypto.SHA256: true, crypto.SHA1: true}, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs bytes.Buffer
 			ctx := clog.WithLogger(context.Background(), clog.New(slog.NewTextHandler(&logs, nil)))
 
-			signed := signTestIndexWith(t, key, index, tc.entries, tc.corrupt)
+			signers := map[crypto.Hash]testIndexKey{crypto.SHA1: key, crypto.SHA256: key}
+			if tc.unknownRSA256 {
+				signers[crypto.SHA256] = unknown
+			}
+			signed := signTestIndexWith(t, signers, index, tc.entries, tc.corrupt)
 			offset, err := verifyIndexSignature(ctx, u, keys, "x86_64", signed, &indexOpts{})
+			if tc.unknownRSA256 {
+				require.Contains(t, logs.String(), `missing keyfile: \"`+unknown.name+`\"`)
+			}
+			const event = "event=apk_index_sha1_accepted"
+			if !tc.wantWarn {
+				require.NotContains(t, logs.String(), event)
+			}
 			if tc.wantErr {
 				require.Error(t, err)
 				return
@@ -109,6 +173,8 @@ func TestVerifyIndexSignatureOrder(t *testing.T) {
 			require.Equal(t, index, signed[offset:], "the verified offset starts the index segment")
 			if tc.wantWarn {
 				require.Contains(t, logs.String(), "legacy RSA/SHA-1 signature")
+				require.Equal(t, 1, strings.Count(logs.String(), event))
+				require.Contains(t, logs.String(), fmt.Sprintf("rsa256_attempted=%t", tc.attemptedRSA256))
 			} else {
 				require.NotContains(t, logs.String(), "RSA/SHA-1", "a verified RSA256 signature must not warn about SHA-1")
 			}

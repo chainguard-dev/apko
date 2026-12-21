@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -63,9 +64,22 @@ type Signature struct {
 var globalIndexCache = newIndexCache(indexCacheMaxEntries)
 
 type cacheKey struct {
+	keyring [sha256.Size]byte
 	url     string
 	etag    string    // Only used for remote indexes.
 	modtime time.Time // Only used for local indexes.
+}
+
+// A hit skips verification, including when a concurrent fetch is shared.
+// Reserve the zero value for callers exempt from signature checks.
+func indexKeyring(keys map[string][]byte) [sha256.Size]byte {
+	h := sha256.New()
+	for _, name := range slices.Sorted(maps.Keys(keys)) {
+		key := keys[name]
+		fmt.Fprintf(h, "%d:%s%d:", len(name), name, len(key))
+		h.Write(key)
+	}
+	return [sha256.Size]byte(h.Sum(nil))
 }
 
 type indexCache struct {
@@ -83,6 +97,10 @@ var plainHTTPWarned sync.Map
 
 func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map[string][]byte, arch string, opts *indexOpts) (NamedIndex, error) {
 	u := IndexURL(repoURL, arch)
+	key := cacheKey{url: u}
+	if shouldCheckSignatureForIndex(u, arch, opts) {
+		key.keyring = indexKeyring(keys)
+	}
 
 	ctx, span := otel.Tracer("go-apk").Start(ctx, fmt.Sprintf("indexCache.get(%q)", redact(u)))
 	defer span.End()
@@ -126,8 +144,8 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 			return nil, fmt.Errorf("unexpected status code %d", resp.StatusCode)
 		}
 
-		fetchAndParse := func(etag string) (NamedIndex, error) {
-			b, _, err := fetchRepositoryIndex(ctx, u, etag, opts)
+		fetchAndParse := func() (NamedIndex, error) {
+			b, _, err := fetchRepositoryIndex(ctx, u, key.etag, opts)
 			if err != nil {
 				return nil, fmt.Errorf("fetching %s: %w", asURL.Redacted(), err)
 			}
@@ -138,21 +156,19 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 			return &namedRepositoryWithIndex{
 				name: repoName,
 				repo: repoRef.WithIndex(idx),
-				gen:  cacheKey{url: u, etag: etag},
+				gen:  key,
 			}, nil
 		}
 
-		etag, ok := etagFromResponse(resp)
+		var ok bool
+		key.etag, ok = etagFromResponse(resp)
 		if !ok {
 			// If there's no etag, we can't cache it, so just return the result.
 			apkometrics.RecordIndexCacheAccess(apkometrics.CacheResultBypass)
-			return fetchAndParse(etag)
+			return fetchAndParse()
 		}
 
-		key := cacheKey{url: u, etag: etag}
-		idx, hit, err := i.indexes.Do(key, func() (NamedIndex, error) {
-			return fetchAndParse(etag)
-		})
+		idx, hit, err := i.indexes.Do(key, fetchAndParse)
 		apkometrics.RecordIndexCacheAccess(cacheResult(hit))
 
 		// Remove any stale entries with the same URL but a different etag.
@@ -161,7 +177,7 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 		// harmless — the next call will see the current etag via HEAD, re-fetch,
 		// and repopulate the cache.
 		i.indexes.ForgetFunc(func(k cacheKey) bool {
-			return k.url == u && k.etag != etag
+			return k.url == u && k.etag != key.etag
 		})
 		if !hit && err == nil {
 			forgetSupersededDerived(key)
@@ -175,7 +191,7 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 			return nil, fmt.Errorf("stat: %w", err)
 		}
 
-		key := cacheKey{url: u, modtime: stat.ModTime()}
+		key.modtime = stat.ModTime()
 
 		idx, hit, err := i.indexes.Do(key, func() (NamedIndex, error) {
 			b, err := os.ReadFile(u)
@@ -393,7 +409,7 @@ func verifyIndexSignature(ctx context.Context, u string, keys map[string][]byte,
 			}
 			matches := signatureFileRegex.FindStringSubmatch(signatureFile.Name)
 			if len(matches) != 3 {
-				return 0, fmt.Errorf("failed to find key name in signature file name: %s", signatureFile.Name)
+				return 0, fmt.Errorf("failed to find key name in signature file name: %q", signatureFile.Name)
 			}
 			keyfile := matches[2]
 
@@ -406,7 +422,7 @@ func verifyIndexSignature(ctx context.Context, u string, keys map[string][]byte,
 				// proper extension. Here we accept matching keys without proper extension.
 				keyfile = trimmedKeyFile
 			} else {
-				clog.FromContext(ctx).Warnf("skipping signature %s due to missing keyfile: %s", signatureFile.Name, keyfile)
+				clog.FromContext(ctx).Warnf("skipping signature %q due to missing keyfile: %q", signatureFile.Name, keyfile)
 				// Ignore this signature if we don't have the key
 				continue
 			}
@@ -428,7 +444,7 @@ func verifyIndexSignature(ctx context.Context, u string, keys map[string][]byte,
 				return 0, fmt.Errorf("unknown signature format: %s", signatureType)
 			}
 			if signatureFile.Size > maxIndexSignatureSize {
-				return 0, fmt.Errorf("signature %s is %d bytes, more than the %d allowed", signatureFile.Name, signatureFile.Size, maxIndexSignatureSize)
+				return 0, fmt.Errorf("signature %q is %d bytes, more than the %d allowed", signatureFile.Name, signatureFile.Size, maxIndexSignatureSize)
 			}
 			signature, err := io.ReadAll(tarReader)
 			if err != nil {
@@ -441,7 +457,7 @@ func verifyIndexSignature(ctx context.Context, u string, keys map[string][]byte,
 			})
 		}
 		if len(sigs) == 0 {
-			return 0, fmt.Errorf("no signature with known key (one of: %v) found in repository index", slices.Collect(maps.Keys(keys)))
+			return 0, fmt.Errorf("no signature with known key (one of: %q) found in repository index", slices.Collect(maps.Keys(keys)))
 		}
 		// Try the strongest digest first, so a legacy RSA/SHA-1 signature is
 		// only relied on when nothing stronger verifies. The warning below
@@ -467,12 +483,16 @@ func verifyIndexSignature(ctx context.Context, u string, keys map[string][]byte,
 			}
 			if err := sign.RSAVerifyDigest(indexDigest[sig.DigestAlgorithm], sig.DigestAlgorithm, sig.Signature, keys[sig.KeyID]); err == nil {
 				if sig.DigestAlgorithm == crypto.SHA1 {
-					clog.FromContext(ctx).Warnf("repository index verified with a legacy RSA/SHA-1 signature (key %s); publish an RSA256 signature as well", sig.KeyID)
+					_, attemptedRSA256 := indexDigest[crypto.SHA256]
+					clog.FromContext(ctx).With(
+						"event", "apk_index_sha1_accepted",
+						"rsa256_attempted", attemptedRSA256,
+					).Warnf("repository index verified with a legacy RSA/SHA-1 signature (key %q); publish an RSA256 signature as well", sig.KeyID)
 				}
 				verified = true
 				break
 			} else {
-				clog.FromContext(ctx).Warnf("failed to verify signature for keyfile %s: %v", sig.KeyID, err)
+				clog.FromContext(ctx).Warnf("failed to verify signature for keyfile %q: %v", sig.KeyID, err)
 			}
 		}
 		if !verified {
