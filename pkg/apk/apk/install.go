@@ -27,6 +27,7 @@ import (
 	"io/fs"
 	"math"
 	"os"
+	"path"
 	"slices"
 	"strings"
 
@@ -79,6 +80,68 @@ func (a *APK) writeOneFile(header *tar.Header, r io.Reader, allowOverwrite bool)
 	}
 	// override one of the
 	return nil
+}
+
+// isProtectedPath reports whether name is a config file apk-tools would not
+// overwrite. Like apk-tools it defaults to everything under etc/, and
+// /etc/apk/protected_paths.d/*.list entries adjust that: "+path" protects,
+// "-path" (or "!path") exempts.
+func (a *APK) isProtectedPath(name string) bool {
+	name = strings.TrimPrefix(path.Clean(name), "/")
+	protected := strings.HasPrefix(name, "etc/")
+	entries, err := a.fs.ReadDir("etc/apk/protected_paths.d")
+	if err != nil {
+		return protected
+	}
+	var rules []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".list") {
+			continue
+		}
+		data, err := a.fs.ReadFile(path.Join("etc/apk/protected_paths.d", e.Name()))
+		if err != nil {
+			continue
+		}
+		for _, l := range strings.Split(string(data), "\n") {
+			if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+				rules = append(rules, l)
+			}
+		}
+	}
+	if len(rules) == 0 {
+		return protected
+	}
+	protected = false
+	for _, r := range rules {
+		mode, p := byte('+'), r
+		if r[0] == '+' || r[0] == '-' || r[0] == '@' || r[0] == '!' {
+			mode, p = r[0], strings.TrimSpace(r[1:])
+		}
+		p = strings.TrimPrefix(path.Clean(p), "/")
+		if name == p || strings.HasPrefix(name, p+"/") {
+			protected = mode == '+' || mode == '@'
+		}
+	}
+	return protected
+}
+
+// writeAPKNew writes the package's version of a protected file as
+// <name>.apk-new, with the metadata the package asked for.
+func (a *APK) writeAPKNew(header *tar.Header, r io.Reader) error {
+	nh := *header
+	nh.Name = header.Name + ".apk-new"
+	if err := a.writeOneFile(&nh, r, true); err != nil {
+		return err
+	}
+	if err := a.fs.Chown(nh.Name, nh.Uid, nh.Gid); err != nil {
+		return fmt.Errorf("error setting owner on %s: %w", nh.Name, err)
+	}
+	if mode := nh.FileInfo().Mode(); mode&^fs.ModePerm != 0 {
+		if err := a.fs.Chmod(nh.Name, mode&^fs.ModeType); err != nil {
+			return fmt.Errorf("error setting mode on %s: %w", nh.Name, err)
+		}
+	}
+	return a.fs.Chtimes(nh.Name, nh.AccessTime, nh.ModTime)
 }
 
 // replaceExistingLive, in live-root mode, removes a non-directory that already
@@ -168,6 +231,22 @@ func (a *APK) installRegularFile(header *tar.Header, tr *tar.Reader, tmpDir stri
 		pk, ok := a.installedFiles[header.Name]
 		if !ok {
 			if a.liveRoot {
+				if a.isProtectedPath(header.Name) {
+					// A config file that is already there and differs: keep
+					// it and put the package's version beside it, as
+					// apk-tools does.
+					if err := a.writeAPKNew(header, r); err != nil {
+						return false, err
+					}
+					if header.PAXRecords == nil {
+						header.PAXRecords = make(map[string]string)
+					}
+					header.PAXRecords[paxRecordsChecksumKey] = fmt.Sprintf("Q1%s", base64.StdEncoding.EncodeToString(checksum))
+					a.installedFiles[header.Name] = pkg
+					// Nothing was installed at header.Name, so the caller
+					// must not apply ownership or mode to the user's file.
+					return false, nil
+				}
 				// Nothing owns it: replace it, as apk-tools does.
 				if err := a.writeOneFile(header, r, true); err != nil {
 					return false, err
