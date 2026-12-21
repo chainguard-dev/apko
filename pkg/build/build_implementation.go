@@ -441,6 +441,15 @@ func stripELFStamps(fsys apkfs.FullFS) error {
 	})
 }
 
+// UpdateLDSOCache regenerates /etc/ld.so.cache in fsys from /etc/ld.so.conf
+// and the default library directories, as ldconfig would. It does nothing if
+// /etc/ld.so.conf does not exist. It is exported for tools that install
+// packages into an existing root (see apk.WithLiveRoot) rather than building
+// an image.
+func UpdateLDSOCache(ctx context.Context, fsys apkfs.FullFS) error {
+	return updateCache(ctx, fsys)
+}
+
 func updateCache(ctx context.Context, fsys apkfs.FullFS) error {
 	if _, err := fsys.Stat("etc/ld.so.conf"); err != nil {
 		clog.FromContext(ctx).Debugf("/etc/ld.so.conf not found, skipping /etc/ld.so.cache update: %v", err)

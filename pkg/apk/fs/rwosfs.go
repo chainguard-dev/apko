@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -330,11 +331,47 @@ func (f *dirFS) Open(name string) (fs.File, error) {
 	return f.open(name)
 }
 
+// isRootEscape reports whether err is os.Root refusing to follow a symlink
+// out of the root, which is what an absolute symlink target looks like to it.
+func isRootEscape(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "path escapes from parent")
+}
+
+// followFinalLinks resolves symlinks in the last component of name with
+// chroot semantics: an absolute target is interpreted relative to this
+// filesystem's root, not the host's. os.Root cannot do this itself, since it
+// treats any absolute target as an escape. It returns name unchanged if it is
+// not a symlink (or the chain cannot be followed).
+func (f *dirFS) followFinalLinks(name string) string {
+	cur := name
+	for range 40 {
+		fi, err := f.overrides.Lstat(cur)
+		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			return cur
+		}
+		target, err := f.overrides.Readlink(cur)
+		if err != nil {
+			return name
+		}
+		if !path.IsAbs(target) {
+			target = path.Join(path.Dir(cur), target)
+		}
+		cur = target
+	}
+	return name
+}
+
 func (f *dirFS) open(name string) (*fileImpl, error) {
 	rel := f.relPath(name)
 	baseName := filepath.Base(name)
 	if f.caseSensitiveOnDisk(name) {
 		file, err := f.root.Open(rel)
+		if isRootEscape(err) {
+			if resolved := f.followFinalLinks(name); resolved != name {
+				rel = f.relPath(resolved)
+				file, err = f.root.Open(rel)
+			}
+		}
 		if err == nil {
 			return &fileImpl{
 				file: file,
@@ -429,6 +466,11 @@ func (f *dirFS) Stat(name string) (fs.FileInfo, error) {
 	}
 	if f.caseSensitiveOnDisk(name) {
 		fi, err = f.root.Stat(f.relPath(name))
+		if isRootEscape(err) {
+			if resolved := f.followFinalLinks(name); resolved != name {
+				fi, err = f.root.Stat(f.relPath(resolved))
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

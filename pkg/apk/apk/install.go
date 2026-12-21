@@ -36,8 +36,14 @@ import (
 // writeOneFile writes one file from the APK given the tar header and tar reader.
 func (a *APK) writeOneFile(header *tar.Header, r io.Reader, allowOverwrite bool) error {
 	// check if the file exists; allow override if the origin i
-	if _, err := a.fs.Stat(header.Name); err == nil {
-		if !allowOverwrite {
+	// Lstat, not Stat: an existing symlink (possibly dangling, or pointing
+	// outside the root) is an existing file that must be handled, not skipped.
+	if fi, err := a.fs.Lstat(header.Name); err == nil {
+		if !fi.Mode().IsRegular() {
+			if !allowOverwrite {
+				return FileExistsError{Path: header.Name}
+			}
+		} else if !allowOverwrite {
 			// get the sum of the file, so we can compare it to the new file
 			//
 			// SHA-1 is deliberate: it is apk's Q1 file checksum, the format
@@ -72,6 +78,29 @@ func (a *APK) writeOneFile(header *tar.Header, r io.Reader, allowOverwrite bool)
 		return fmt.Errorf("unable to write content for %s: %w", header.Name, err)
 	}
 	// override one of the
+	return nil
+}
+
+// replaceExistingLive, in live-root mode, removes a non-directory that already
+// exists at name so a symlink or hardlink can be created there. Files owned by
+// a different installed package are only replaced under the same rules as
+// regular files (same origin, or an explicit replaces).
+func (a *APK) replaceExistingLive(name string, pkg *Package) error {
+	if !a.liveRoot {
+		return nil
+	}
+	fi, err := a.fs.Lstat(name)
+	if err != nil || fi.IsDir() {
+		return nil
+	}
+	if owner, ok := a.installedFiles[name]; ok && owner.Name != pkg.Name {
+		if !slices.Contains(owner.Replaces, pkg.Name) && !slices.Contains(pkg.Replaces, owner.Name) && (pkg.Origin == "" || owner.Origin != pkg.Origin) {
+			return FileConflictError{Path: name, Origins: map[string]string{owner.Name: owner.Origin, pkg.Name: pkg.Origin}}
+		}
+	}
+	if err := a.fs.Remove(name); err != nil {
+		return fmt.Errorf("unable to remove existing file %s: %w", name, err)
+	}
 	return nil
 }
 
@@ -138,6 +167,13 @@ func (a *APK) installRegularFile(header *tar.Header, tr *tar.Reader, tmpDir stri
 		// If the existing file's package replaces the package we want to install, we don't need to write this file.
 		pk, ok := a.installedFiles[header.Name]
 		if !ok {
+			if a.liveRoot {
+				// Nothing owns it: replace it, as apk-tools does.
+				if err := a.writeOneFile(header, r, true); err != nil {
+					return false, err
+				}
+				goto written
+			}
 			return false, fmt.Errorf("found existing file we did not install (this should never happen): %s", header.Name)
 		}
 
@@ -162,6 +198,7 @@ func (a *APK) installRegularFile(header *tar.Header, tr *tar.Reader, tmpDir stri
 		}
 	}
 
+written:
 	// we need to save this somewhere. The output expects []tar.Header, so we need to override that.
 	// Reusing a field should be good enough, provided that we know it is not getting in the way of
 	// anything downstream. Since we know it is not, this is good enough.
@@ -413,10 +450,16 @@ func (a *APK) doInstallAPKFiles(ctx context.Context, in io.Reader, pkg *Package)
 			if target, err := a.fs.Readlink(header.Name); err == nil && target == header.Linkname {
 				continue
 			}
+			if err := a.replaceExistingLive(header.Name, pkg); err != nil {
+				return nil, err
+			}
 			if err := a.fs.Symlink(header.Linkname, header.Name); err != nil {
 				return nil, fmt.Errorf("unable to install symlink from %s -> %s: %w", header.Name, header.Linkname, err)
 			}
 		case tar.TypeLink:
+			if err := a.replaceExistingLive(header.Name, pkg); err != nil {
+				return nil, err
+			}
 			if err := a.fs.Link(header.Linkname, header.Name); err != nil {
 				return nil, err
 			}
