@@ -948,7 +948,11 @@ func TestResolverPackageNameVersionPin(t *testing.T) {
 		{"name<=1.2.3", "name", "1.2.3", versionLessEqual, ""},
 		{"name~1.2.3", "name", "1.2.3", versionTilde, ""},
 		{"name=~1.2.3", "name", "1.2.3", versionTilde, ""},
-		{"name@edge=1.2.3", "name@edge=1.2.3", "", versionAny, ""}, // wrong order, so just returns the whole thing
+		{"name@edge=1.2.3", "name", "1.2.3", versionEqual, "edge"},
+		{"name@edge>=1.2.3", "name", "1.2.3", versionGreaterEqual, "edge"},
+		{"name@edge~1.2.3", "name", "1.2.3", versionTilde, "edge"},
+		{"name@edge-main=1.2.3", "name", "1.2.3", versionEqual, "edge-main"},
+		{"so:libfoo.so.6@edge=6", "so:libfoo.so.6", "0.6", versionEqual, "edge"},
 		{"name=1.2.3@community", "name", "1.2.3", versionEqual, "community"},
 		{"name=1.2.3@edge-main", "name", "1.2.3", versionEqual, "edge-main"},
 		{"so:libfoo.so.6=6", "so:libfoo.so.6", "0.6", versionEqual, ""},
