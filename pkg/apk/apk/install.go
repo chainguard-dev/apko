@@ -220,6 +220,13 @@ func (a *APK) installRegularFile(header *tar.Header, tr *tar.Reader, tmpDir stri
 		// If the two files are identical, no need to overwrite, but we will keep the first one
 		// that wrote it, which might be the base system or an earlier package.
 		if bytes.Equal(checksum, fileExistsError.Sha1) {
+			if _, owned := a.installedFiles[header.Name]; a.liveRoot && !owned {
+				// Nothing owns this file yet (an upgrade just forgot the old
+				// version, or it was put there by hand) and it already has the
+				// right content. The package must still record it, or it
+				// would not own its own files.
+				goto written
+			}
 			return false, nil
 		}
 
@@ -527,6 +534,12 @@ func (a *APK) doInstallAPKFiles(ctx context.Context, in io.Reader, pkg *Package)
 			// attempt it, and if it fails, just copy it.
 			// if it already exists, pointing to the same target, we can ignore it
 			if target, err := a.fs.Readlink(header.Name); err == nil && target == header.Linkname {
+				if _, owned := a.installedFiles[header.Name]; a.liveRoot && !owned {
+					// Already correct but owned by nothing (see installRegularFile):
+					// record it as this package's.
+					a.installedFiles[header.Name] = pkg
+					files = append(files, *header)
+				}
 				continue
 			}
 			if err := a.replaceExistingLive(header.Name, pkg); err != nil {
