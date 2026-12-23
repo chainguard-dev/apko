@@ -198,14 +198,12 @@ func unify(originals []string, inputs []resolved) (map[string][]string, map[stri
 			version = orig[idx:]
 		}
 
-		// Extract pinned version if present
-		if idx := strings.IndexAny(orig, "@"); idx >= 0 {
-			pinned = orig[idx:]
+		// The repository tag can be on either side of the version constraint.
+		if idx := strings.Index(name, "@"); idx >= 0 {
+			name, pinned = name[:idx], name[idx:]
+		} else if idx := strings.Index(version, "@"); idx >= 0 {
+			version, pinned = version[:idx], version[idx:]
 		}
-
-		// Remove pinned suffix from name and version
-		name = strings.TrimSuffix(name, pinned)
-		version = strings.TrimSuffix(version, pinned)
 
 		originalPackages.packages.Insert(name)
 		originalPackages.versions[name] = version
@@ -296,25 +294,13 @@ func unify(originals []string, inputs []resolved) (map[string][]string, map[stri
 	// NOTE: the originalPackages "versions" includes the remainder of the
 	// package constraint including the operator.
 	for _, pkg := range sets.List(missing) {
-		if ver := originalPackages.versions[pkg]; ver != "" {
-			if pin := originalPackages.versions[pkg]; pin != "" {
-				pl = append(pl, fmt.Sprintf("%s%s%s", pkg, ver, pin))
-			} else {
-				pl = append(pl, fmt.Sprintf("%s%s", pkg, ver))
-			}
-		} else {
-			pl = append(pl, pkg)
-		}
+		pl = append(pl, pkg+originalPackages.pinned[pkg]+originalPackages.versions[pkg])
 	}
 
 	// Append all of the resolved and unified packages with an exact match
 	// based on the resolved version we found.
 	for _, pkg := range sets.List(acc.packages) {
-		pkgName := fmt.Sprintf("%s=%s", pkg, acc.versions[pkg])
-		if pin := originalPackages.pinned[pkg]; pin != "" {
-			pkgName = fmt.Sprintf("%s%s", pkgName, pin)
-		}
-		pl = append(pl, pkgName)
+		pl = append(pl, fmt.Sprintf("%s%s=%s", pkg, originalPackages.pinned[pkg], acc.versions[pkg]))
 	}
 	pl = append(pl, excluded...)
 	// Sort the package list explicitly with the `=` included.
@@ -329,11 +315,7 @@ func unify(originals []string, inputs []resolved) (map[string][]string, map[stri
 	for _, input := range inputs {
 		pl := make([]string, 0, len(input.packages))
 		for _, pkg := range sets.List(input.packages) {
-			pkgName := fmt.Sprintf("%s=%s", pkg, input.versions[pkg])
-			if pin := originalPackages.pinned[pkg]; pin != "" {
-				pkgName = fmt.Sprintf("%s%s", pkgName, pin)
-			}
-			pl = append(pl, pkgName)
+			pl = append(pl, fmt.Sprintf("%s%s=%s", pkg, originalPackages.pinned[pkg], input.versions[pkg]))
 		}
 		pl = append(pl, excluded...)
 		// Sort the package list explicitly with the `=` included.
