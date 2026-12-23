@@ -883,7 +883,7 @@ func (o originVersions) has(origin, version string) bool {
 // options may depend on whether or not one already is installed.
 // Must not modify the existing map directly.
 func (p *PkgResolver) GetPackageWithDependencies(ctx context.Context, pkgName string, existing map[string]*RepositoryPackage, dq map[*RepositoryPackage]string) (*RepositoryPackage, []*RepositoryPackage, []string, error) {
-	parents := make(map[string]bool)
+	parents := make(map[string]struct{})
 	localExisting := make(map[string]*RepositoryPackage, len(existing))
 	existingOrigins := originVersions{}
 	for k, v := range existing {
@@ -1028,7 +1028,7 @@ func (p *PkgResolver) resolvePackage(pkgName string, dq map[*RepositoryPackage]s
 // It might change the order of install.
 // In other words, this _should_ be a DAG (acyclical), but because the packages
 // are just listing dependencies in text, it might be cyclical. We need to be careful of that.
-func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *RepositoryPackage, allowPin string, parents map[string]bool, existing map[string]*RepositoryPackage, existingOrigins originVersions, dq map[*RepositoryPackage]string) (dependencies []*RepositoryPackage, conflicts []string, err error) {
+func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *RepositoryPackage, allowPin string, parents map[string]struct{}, existing map[string]*RepositoryPackage, existingOrigins originVersions, dq map[*RepositoryPackage]string) (dependencies []*RepositoryPackage, conflicts []string, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, context.Cause(ctx)
 	}
@@ -1036,12 +1036,12 @@ func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *Repositor
 	if _, ok := parents[pkg.Name]; ok {
 		return nil, nil, nil
 	}
-	myProvides := make(map[string]bool, 2*len(pkg.Provides))
+	myProvides := make(map[string]struct{}, 2*len(pkg.Provides))
 	// see if we provide this
 	for _, provide := range pkg.Provides {
 		name := cachedResolvePackageNameVersionPin(provide).Name
-		myProvides[provide] = true
-		myProvides[name] = true
+		myProvides[provide] = struct{}{}
+		myProvides[name] = struct{}{}
 	}
 
 	constraints := slices.Clone(pkg.Dependencies)
@@ -1069,7 +1069,9 @@ func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *Repositor
 			constraint := cachedResolvePackageNameVersionPin(dep)
 			name, version, compare := constraint.Name, constraint.Version, constraint.dep
 			// see if we provide this
-			if myProvides[name] || myProvides[dep] {
+			_, providesName := myProvides[name]
+			_, providesDep := myProvides[dep]
+			if providesName || providesDep {
 				// we provide this, so skip it
 				continue
 			}
@@ -1198,11 +1200,11 @@ func (p *PkgResolver) getPackageDependencies(ctx context.Context, pkg *Repositor
 		// and then recurse to its children
 		// each child gets the parental chain, but should not affect any others,
 		// so we duplicate the map for the child
-		childParents := map[string]bool{}
+		childParents := map[string]struct{}{}
 		for k := range parents {
-			childParents[k] = true
+			childParents[k] = struct{}{}
 		}
-		childParents[pkg.Name] = true
+		childParents[pkg.Name] = struct{}{}
 
 		if err := p.pick(pkg); err != nil {
 			return nil, nil, err

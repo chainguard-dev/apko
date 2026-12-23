@@ -123,19 +123,19 @@ func (sx *SPDX) Generate(ctx context.Context, opts *options.Options, path string
 		LicensingInfos: []LicensingInfo{},
 	}
 
-	var imagePackage *Package
+	var imgPkg *Package
 	if opts.ImageInfo.ImageDigest != "" {
-		imagePackage = sx.imagePackage(opts)
-		doc.Packages = append(doc.Packages, *imagePackage)
+		imgPkg = imagePackage(opts)
+		doc.Packages = append(doc.Packages, *imgPkg)
 	}
 
 	for _, layer := range opts.ImageInfo.Layers {
-		layerPackage := sx.layerPackage(opts, layer)
+		layerPackage := layerPackage(opts, layer)
 
 		// Add to the relationships list
-		if imagePackage != nil {
+		if imgPkg != nil {
 			doc.Relationships = append(doc.Relationships, Relationship{
-				Element: imagePackage.ID,
+				Element: imgPkg.ID,
 				Type:    "CONTAINS",
 				Related: layerPackage.ID,
 			})
@@ -146,8 +146,8 @@ func (sx *SPDX) Generate(ctx context.Context, opts *options.Options, path string
 		doc.Packages = append(doc.Packages, *layerPackage)
 	}
 
-	if imagePackage != nil {
-		doc.DocumentDescribes = []string{imagePackage.ID}
+	if imgPkg != nil {
+		doc.DocumentDescribes = []string{imgPkg.ID}
 	}
 
 	// Add the operating system package
@@ -155,7 +155,7 @@ func (sx *SPDX) Generate(ctx context.Context, opts *options.Options, path string
 
 	if opts.ImageInfo.VCSUrl != "" {
 		if opts.ImageInfo.ImageDigest != "" {
-			addSourcePackage(opts.ImageInfo.VCSUrl, doc, imagePackage, opts)
+			addSourcePackage(opts.ImageInfo.VCSUrl, doc, imgPkg, opts)
 		}
 	}
 
@@ -534,7 +534,7 @@ func mergeLicensingInfos(ctx context.Context, sourceDoc, targetDoc *Document) {
 		for _, targetinfo := range targetDoc.LicensingInfos {
 			if targetinfo.LicenseID == sourceinfo.LicenseID {
 				if targetinfo.ExtractedText != sourceinfo.ExtractedText {
-					clog.FromContext(ctx).Warnf("source & target LicenseID %s differ in Text; please either update the package's license-path or use the correct LicenseID", targetinfo.LicenseID)
+					clog.WarnContextf(ctx, "source & target LicenseID %s differ in Text; please either update the package's license-path or use the correct LicenseID", targetinfo.LicenseID)
 				}
 				found = true
 				break
@@ -605,7 +605,7 @@ func supplier(opts *options.Options) string {
 	return "Organization: " + opts.OS.Name
 }
 
-func (sx *SPDX) imagePackage(opts *options.Options) (p *Package) {
+func imagePackage(opts *options.Options) (p *Package) {
 	return &Package{
 		ID: stringToIdentifier(fmt.Sprintf(
 			"SPDXRef-Package-Image-%s", opts.ImageInfo.ImageDigest,
@@ -637,7 +637,7 @@ func (sx *SPDX) imagePackage(opts *options.Options) (p *Package) {
 }
 
 // LayerPackage returns a package describing the layer
-func (sx *SPDX) layerPackage(opts *options.Options, layer v1.Descriptor) *Package {
+func layerPackage(opts *options.Options, layer v1.Descriptor) *Package {
 	layerPackageName := hashToString(layer.Digest)
 	mainPkgID := stringToIdentifier(layerPackageName)
 

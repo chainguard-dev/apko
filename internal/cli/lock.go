@@ -15,6 +15,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -23,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -265,8 +265,8 @@ func LockCmd(ctx context.Context, output string, archs []types.Architecture, opt
 	}
 
 	// Sort keyrings by name for reproducible lock files
-	sort.Slice(lock.Contents.Keyrings, func(i, j int) bool {
-		return lock.Contents.Keyrings[i].Name < lock.Contents.Keyrings[j].Name
+	slices.SortFunc(lock.Contents.Keyrings, func(a, b pkglock.LockKeyring) int {
+		return cmp.Compare(a.Name, b.Name)
 	})
 
 	return lock.SaveToFile(output)

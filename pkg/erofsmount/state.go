@@ -163,7 +163,7 @@ func (s *mountState) validate(dest string) error {
 	if len(s.Mounts) == 0 {
 		return errors.New("records no mounts")
 	}
-	seen := make(map[string]bool, len(s.Mounts))
+	seen := make(map[string]struct{}, len(s.Mounts))
 	for _, mp := range s.Mounts {
 		if !filepath.IsAbs(mp) {
 			return fmt.Errorf("mount %q is not an absolute path", mp)
@@ -171,10 +171,10 @@ func (s *mountState) validate(dest string) error {
 		// A repeat would be unmounted twice; the second attempt fails because
 		// the path is no longer a mountpoint, which wedges the teardown at an
 		// entry that is already done.
-		if seen[mp] {
+		if _, ok := seen[mp]; ok {
 			return fmt.Errorf("mount %q is listed more than once", mp)
 		}
-		seen[mp] = true
+		seen[mp] = struct{}{}
 		rel, err := filepath.Rel(dest, filepath.Clean(mp))
 		if err != nil {
 			return fmt.Errorf("mount %q is not under %s: %w", mp, dest, err)

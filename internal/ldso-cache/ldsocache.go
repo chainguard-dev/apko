@@ -18,17 +18,19 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"context"
 	"debug/elf"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unsafe"
+
+	"github.com/chainguard-dev/clog"
 
 	"chainguard.dev/apko/pkg/elfmeta"
 )
@@ -39,7 +41,7 @@ func debugf(format string, args ...any) {
 	if !debug {
 		return
 	}
-	log.Printf(format, args...)
+	clog.InfoContextf(context.Background(), format, args...)
 }
 
 const ldsoMagic = "glibc-ld.so.cache"

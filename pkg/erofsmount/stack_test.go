@@ -45,13 +45,18 @@ func (n nakedFS) Open(name string) (fs.File, error) { return n.inner.Open(name) 
 // (rdev 0). A real device names its rdev explicitly.
 type overlayFS struct {
 	fstest.MapFS
-	rdev    map[string]uint64 // char-device path -> device number; absent means 0
-	opaque  map[string]bool   // directory paths carrying trusted.overlay.opaque=y
-	infoErr map[string]error  // paths whose DirEntry.Info() fails
+	rdev    map[string]uint64   // char-device path -> device number; absent means 0
+	opaque  map[string]struct{} // directory paths carrying trusted.overlay.opaque=y
+	infoErr map[string]error    // paths whose DirEntry.Info() fails
+}
+
+func hasKey(m map[string]struct{}, k string) bool {
+	_, ok := m[k]
+	return ok
 }
 
 func (o overlayFS) wrap(p string, fi fs.FileInfo) fs.FileInfo {
-	return &overlayInfo{FileInfo: fi, rdev: o.rdev[p], opaque: o.opaque[p]}
+	return &overlayInfo{FileInfo: fi, rdev: o.rdev[p], opaque: hasKey(o.opaque, p)}
 }
 
 func (o overlayFS) Stat(name string) (fs.FileInfo, error) {
@@ -225,7 +230,7 @@ func TestStack_OpaqueDir_HidesLowerChildren(t *testing.T) {
 			"etc":     {Mode: fs.ModeDir | 0o755},
 			"etc/baz": {Data: []byte("baz-top"), Mode: 0o644},
 		},
-		opaque: map[string]bool{"etc": true},
+		opaque: map[string]struct{}{"etc": {}},
 	}
 	s := NewStack(base, top)
 
@@ -464,7 +469,7 @@ func TestStack_OpaqueDir_KeepsOwnChildren(t *testing.T) {
 			"etc":     {Mode: fs.ModeDir | 0o755},
 			"etc/foo": {Data: []byte("new"), Mode: 0o644},
 		},
-		opaque: map[string]bool{"etc": true},
+		opaque: map[string]struct{}{"etc": {}},
 	}
 	s := NewStack(base, top)
 
@@ -708,7 +713,7 @@ func TestStack_WalkDir_PrunesWhiteoutsAndOpaque(t *testing.T) {
 			"opt":        {Mode: fs.ModeDir | 0o755},
 			"opt/new":    {Data: []byte("N"), Mode: 0o644},
 		},
-		opaque: map[string]bool{"opt": true},
+		opaque: map[string]struct{}{"opt": {}},
 	}
 	s := NewStack(base, top)
 

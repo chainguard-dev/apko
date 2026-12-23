@@ -259,7 +259,7 @@ var errSymlinkedMountpoint = errors.New("refusing to follow a symlink")
 // itself -- resolves during the syscall's own path walk, and checkResolved is
 // what rejects that, with the narrower race it documents.
 func kernelUnmount(ctx context.Context, mp string) error {
-	clog.FromContext(ctx).Debugf("umount2: %s (UMOUNT_NOFOLLOW)", mp)
+	clog.DebugContextf(ctx, "umount2: %s (UMOUNT_NOFOLLOW)", mp)
 	err := unix.Unmount(mp, unix.UMOUNT_NOFOLLOW)
 	if err == nil {
 		return nil

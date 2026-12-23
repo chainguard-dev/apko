@@ -107,7 +107,7 @@ func TestFromLayerPreservesUIDGID(t *testing.T) {
 		"dev/nullish":      {uid, gid},
 		"root-owned":       {0, 0},
 	}
-	seen := make(map[string]bool, len(want))
+	seen := make(map[string]struct{}, len(want))
 	for {
 		rec, err := reader.ReadRecord()
 		if errors.Is(err, io.EOF) {
@@ -120,14 +120,14 @@ func TestFromLayerPreservesUIDGID(t *testing.T) {
 		if !ok {
 			continue
 		}
-		seen[rec.Name] = true
+		seen[rec.Name] = struct{}{}
 		if rec.UID != expected[0] || rec.GID != expected[1] {
 			t.Errorf("%s: got uid:gid %d:%d; want %d:%d",
 				rec.Name, rec.UID, rec.GID, expected[0], expected[1])
 		}
 	}
 	for path := range want {
-		if !seen[path] {
+		if _, ok := seen[path]; !ok {
 			t.Errorf("missing output CPIO entry %q", path)
 		}
 	}
@@ -171,10 +171,10 @@ func TestFromLayerRejectsInvalidOwnership(t *testing.T) {
 			layer := static.NewLayer(input.Bytes(), v1types.OCIUncompressedLayer)
 			err := FromLayer(layer, io.Discard)
 			if err == nil {
-				t.Fatal("expected error, got nil")
+				t.Fatalf("FromLayer() error: got = %v, want = non-nil", err)
 			}
 			if !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("got error %q; want substring %q", err.Error(), tt.want)
+				t.Fatalf("error: got = %q, want substring = %q", err.Error(), tt.want)
 			}
 		})
 	}

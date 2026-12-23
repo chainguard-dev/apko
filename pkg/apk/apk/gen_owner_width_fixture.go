@@ -22,10 +22,14 @@ package main
 
 import (
 	"archive/tar"
+	"context"
 	"fmt"
-	"log"
 	"os"
+	"os/signal"
 	"strconv"
+	"syscall"
+
+	"github.com/chainguard-dev/clog"
 )
 
 // The declared uid/gid values, chosen to cover every boundary where a width or
@@ -44,9 +48,12 @@ var declared = []int64{
 }
 
 func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
 	f, err := os.Create("testdata/owner-width.tar")
 	if err != nil {
-		log.Fatal(err)
+		clog.FatalContext(ctx, err.Error())
 	}
 	defer f.Close()
 
@@ -77,14 +84,14 @@ func main() {
 				Format:   format.f,
 			}
 			if int64(hdr.Uid) != id {
-				log.Fatalf("%s: uid %d is not representable in an int on this host; "+
+				clog.FatalContextf(ctx, "%s: uid %d is not representable in an int on this host; "+
 					"generate the fixture on a 64-bit machine", name, id)
 			}
 			if err := tw.WriteHeader(hdr); err != nil {
-				log.Fatalf("WriteHeader(%s): %v", name, err)
+				clog.FatalContextf(ctx, "WriteHeader(%s): %v", name, err)
 			}
 			if _, err := tw.Write(content); err != nil {
-				log.Fatalf("Write(%s): %v", name, err)
+				clog.FatalContextf(ctx, "Write(%s): %v", name, err)
 			}
 
 			// Same value in the gid field, so neither bound goes unexercised.
@@ -99,16 +106,16 @@ func main() {
 				Format:   format.f,
 			}
 			if err := tw.WriteHeader(ghdr); err != nil {
-				log.Fatalf("WriteHeader(%s): %v", gname, err)
+				clog.FatalContextf(ctx, "WriteHeader(%s): %v", gname, err)
 			}
 			if _, err := tw.Write(content); err != nil {
-				log.Fatalf("Write(%s): %v", gname, err)
+				clog.FatalContextf(ctx, "Write(%s): %v", gname, err)
 			}
 		}
 	}
 
 	if err := tw.Close(); err != nil {
-		log.Fatal(err)
+		clog.FatalContext(ctx, err.Error())
 	}
 	fmt.Println("wrote testdata/owner-width.tar")
 }

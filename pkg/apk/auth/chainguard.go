@@ -57,7 +57,7 @@ func (a *cgAuth) AddAuth(ctx context.Context, req *http.Request) error {
 			a.cgerr = fmt.Errorf("creating token source: %w", err)
 			return
 		}
-		clog.FromContext(ctx).With("iss", a.iss, "aud", a.aud).Info("Exchanging GCP token for Chainguard identity " + a.id)
+		clog.InfoContext(ctx, "Exchanging GCP token for Chainguard identity "+a.id, "iss", a.iss, "aud", a.aud)
 		tok, err := ts.Token()
 		if err != nil {
 			a.cgerr = fmt.Errorf("getting token: %w", err)
@@ -120,7 +120,7 @@ func (k *k8sAuth) AddAuth(ctx context.Context, req *http.Request) error {
 			k.cgerr = fmt.Errorf("reading token: %w", err)
 			return
 		}
-		clog.FromContext(ctx).With("iss", k.iss, "aud", k.aud).Info("Exchanging K8s token for Chainguard identity " + k.id)
+		clog.InfoContext(ctx, "Exchanging K8s token for Chainguard identity "+k.id, "iss", k.iss, "aud", k.aud)
 		ctok, err := k.exchg.Exchange(ctx, string(b))
 		if err != nil {
 			k.cgerr = fmt.Errorf("exchanging token: %w", err)

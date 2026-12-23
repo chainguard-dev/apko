@@ -69,15 +69,15 @@ func TestStampedMetadataSkipsParsing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LDSOCacheEntriesForDirs: %v", err)
 	}
-	names := map[string]bool{}
+	names := map[string]struct{}{}
 	for _, e := range entries {
-		names[e.Name] = true
+		names[e.Name] = struct{}{}
 	}
-	if !names["/usr/lib/libstamped.so.1"] {
+	if _, ok := names["/usr/lib/libstamped.so.1"]; !ok {
 		t.Errorf("stamped library missing from cache entries: %v", entries)
 	}
 	for _, absent := range []string{"/usr/lib/libnotdyn.so.1", "/usr/lib/libplain.so.1"} {
-		if names[absent] {
+		if _, ok := names[absent]; ok {
 			t.Errorf("%s: got = a cache entry, wanted = none", absent)
 		}
 	}

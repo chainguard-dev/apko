@@ -246,7 +246,7 @@ func (s *Stack) lookup(name string) (int, error) {
 // name as seen both suppresses the whiteout itself and shadows every lower
 // layer's entry of that name.
 func (s *Stack) mergeDir(name string) ([]fs.DirEntry, error) {
-	seen := map[string]bool{} // live entries returned so far + tombstones
+	seen := map[string]struct{}{} // live entries returned so far + tombstones
 	var out []fs.DirEntry
 	for _, layer := range slices.Backward(s.layers) {
 		entries, err := readDirOn(layer, name)
@@ -255,10 +255,10 @@ func (s *Stack) mergeDir(name string) ([]fs.DirEntry, error) {
 		}
 		for _, e := range entries {
 			n := e.Name()
-			if seen[n] {
+			if _, ok := seen[n]; ok {
 				continue
 			}
-			seen[n] = true
+			seen[n] = struct{}{}
 			white, err := s.isWhiteout(e)
 			if err != nil {
 				return nil, err

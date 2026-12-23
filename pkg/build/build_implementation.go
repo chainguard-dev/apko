@@ -443,7 +443,7 @@ func stripELFStamps(fsys apkfs.FullFS) error {
 
 func updateCache(ctx context.Context, fsys apkfs.FullFS) error {
 	if _, err := fsys.Stat("etc/ld.so.conf"); err != nil {
-		clog.FromContext(ctx).Debugf("/etc/ld.so.conf not found, skipping /etc/ld.so.cache update: %v", err)
+		clog.DebugContextf(ctx, "/etc/ld.so.conf not found, skipping /etc/ld.so.cache update: %v", err)
 		return nil
 	}
 

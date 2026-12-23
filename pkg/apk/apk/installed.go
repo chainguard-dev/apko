@@ -551,19 +551,19 @@ func removeOrphanedEntries(headers []tar.Header) int {
 	}
 
 	// Build a set of all directory paths (with and without trailing slashes)
-	dirPaths := make(map[string]bool)
+	dirPaths := make(map[string]struct{})
 	for i := range headers {
 		if headers[i].Typeflag == tar.TypeDir {
 			// Add both versions of the path (with and without trailing slash)
 			cleanPath := strings.TrimSuffix(headers[i].Name, "/")
-			dirPaths[cleanPath] = true
-			dirPaths[headers[i].Name] = true
+			dirPaths[cleanPath] = struct{}{}
+			dirPaths[headers[i].Name] = struct{}{}
 		}
 	}
 
 	// Add root directory implicitly
-	dirPaths[""] = true
-	dirPaths["."] = true
+	dirPaths[""] = struct{}{}
+	dirPaths["."] = struct{}{}
 
 	writeIndex := 0
 	for readIndex := range headers {
@@ -576,7 +576,7 @@ func removeOrphanedEntries(headers []tar.Header) int {
 
 			// Check parent hierarchy exists
 			for parentPath != "" && parentPath != "." {
-				if !dirPaths[parentPath] {
+				if _, ok := dirPaths[parentPath]; !ok {
 					keep = false
 					break
 				}

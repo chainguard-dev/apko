@@ -433,7 +433,7 @@ func (a *APK) InitDB(ctx context.Context, buildRepos ...string) error {
 	scriptsTarPerms := 0o644
 	TarFile, err := a.fs.OpenFile(scriptsFilePath, os.O_CREATE|os.O_WRONLY, fs.FileMode(scriptsTarPerms))
 	if err != nil {
-		return fmt.Errorf("could not create tarball file '%s', got error '%w'", scriptsFilePath, err)
+		return fmt.Errorf("could not create tarball file %q, got error '%w'", scriptsFilePath, err)
 	}
 	defer TarFile.Close()
 	tarWriter := tar.NewWriter(TarFile)
@@ -1302,34 +1302,38 @@ func (a *APK) fetchAlpineKeysWithClient(ctx context.Context, runtime bool, clien
 	}
 	// get the keys for each URL and save them to a file with that name
 	for _, u := range urls {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		if err != nil {
-			return err
-		}
-		// NB: Not setting basic auth, since we know Alpine doesn't support it.
-		res, err := client.Do(req)
-		if err != nil {
-			return fmt.Errorf("failed to fetch alpine key %s: %w", u, err)
-		}
-		defer res.Body.Close()
-		basefilenameEscape := filepath.Base(u)
-		basefilename, err := url.PathUnescape(basefilenameEscape)
-		if err != nil {
-			return fmt.Errorf("failed to unescape key filename %s: %w", basefilenameEscape, err)
-		}
-		data, err := readKeyBody(res.Body, redact(u))
-		if err != nil {
-			return err
-		}
-		key := Key{
-			ID:    basefilename,
-			Bytes: data,
-		}
-		if err := a.addDiscoveredKey(key, runtime); err != nil {
+		if err := a.fetchAlpineKey(ctx, runtime, client, u); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (a *APK) fetchAlpineKey(ctx context.Context, runtime bool, client *http.Client, u string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	// NB: Not setting basic auth, since we know Alpine doesn't support it.
+	res, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to fetch alpine key %s: %w", u, err)
+	}
+	defer res.Body.Close()
+	basefilenameEscape := filepath.Base(u)
+	basefilename, err := url.PathUnescape(basefilenameEscape)
+	if err != nil {
+		return fmt.Errorf("failed to unescape key filename %s: %w", basefilenameEscape, err)
+	}
+	data, err := readKeyBody(res.Body, redact(u))
+	if err != nil {
+		return err
+	}
+	key := Key{
+		ID:    basefilename,
+		Bytes: data,
+	}
+	return a.addDiscoveredKey(key, runtime)
 }
 
 type Key struct {

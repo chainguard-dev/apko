@@ -246,7 +246,7 @@ func (d *defaultPackageGetter) fetchExpandAndVerify(ctx context.Context, pkg Ins
 	for attempt := range maxFetchRetries + 1 {
 		if attempt > 0 {
 			delay := time.Duration(attempt) * retryBaseDelay
-			clog.FromContext(ctx).Warnf("retrying fetch of %s (attempt %d/%d) after error: %v", pkg.PackageName(), attempt+1, maxFetchRetries+1, lastErr)
+			clog.WarnContextf(ctx, "retrying fetch of %s (attempt %d/%d) after error: %v", pkg.PackageName(), attempt+1, maxFetchRetries+1, lastErr)
 			select {
 			case <-ctx.Done():
 				return nil, context.Cause(ctx)

@@ -52,9 +52,9 @@ func RegisterGenerator(key string, factory GeneratorFactory) {
 func Generators(names ...string) []Generator {
 	generators := []Generator{}
 
-	nameIdx := map[string]bool{}
+	nameIdx := map[string]struct{}{}
 	for _, n := range names {
-		nameIdx[n] = true
+		nameIdx[n] = struct{}{}
 	}
 	// If no names are provided, return all generators.
 	all := len(nameIdx) == 0
@@ -63,7 +63,7 @@ func Generators(names ...string) []Generator {
 	defer registryMu.RUnlock()
 
 	for key, factory := range registry {
-		if all || nameIdx[key] {
+		if _, ok := nameIdx[key]; all || ok {
 			generators = append(generators, factory())
 		}
 	}

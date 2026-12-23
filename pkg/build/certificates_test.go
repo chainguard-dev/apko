@@ -17,7 +17,6 @@ package build
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -165,7 +164,7 @@ func TestParseCertificates(t *testing.T) {
 			cert, err := parseCertificates(tt.pemData)
 			if tt.wantErr {
 				if err == nil {
-					t.Fatalf("expected error but got none")
+					t.Fatalf("parseCertificates() error: got = %v, want = non-nil", err)
 				}
 				return
 			}
@@ -544,11 +543,11 @@ func TestInstallCertificates(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			fsys := apkfs.NewMemFS()
 
-			apkInst, err := apk.New(context.Background(), apk.WithFS(fsys), apk.WithIgnoreMknodErrors(true))
+			apkInst, err := apk.New(t.Context(), apk.WithFS(fsys), apk.WithIgnoreMknodErrors(true))
 			if err != nil {
 				t.Fatalf("failed to create APK: %v", err)
 			}
-			if err := apkInst.InitDB(context.Background()); err != nil {
+			if err := apkInst.InitDB(t.Context()); err != nil {
 				t.Fatalf("failed to init APK DB: %v", err)
 			}
 			for _, p := range tt.pkgs {
@@ -585,9 +584,9 @@ func TestInstallCertificates(t *testing.T) {
 				apk: apkInst,
 			}
 
-			err = bc.installCertificates(context.Background())
+			err = bc.installCertificates(t.Context())
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("installCertificates() error = %v, wantErr %v", err, tt.wantErr)
+				t.Fatalf("installCertificates() error: got = %v, want error = %v", err, tt.wantErr)
 			}
 			if tt.wantErr {
 				return
@@ -596,7 +595,7 @@ func TestInstallCertificates(t *testing.T) {
 			if len(tt.wantFiles) == 0 {
 				// No-op case: verify primary CA bundle was NOT created/modified.
 				if _, err := fsys.Stat(caBundlePaths[0]); err == nil {
-					t.Errorf("expected no CA bundle to be created, but %s exists", caBundlePaths[0])
+					t.Errorf("CA bundle %s: got = exists, want = not created", caBundlePaths[0])
 				}
 				return
 			}
@@ -622,14 +621,14 @@ func TestInstallCertificates(t *testing.T) {
 			// Build a set of files that exist on the filesystem but are
 			// not certificate output: APK DB files from InitDB and
 			// package cert source files written during test setup.
-			setupFiles := map[string]bool{}
+			setupFiles := map[string]struct{}{}
 			if apkInst != nil {
 				for _, h := range apkInst.ListInitFiles() {
-					setupFiles[strings.TrimPrefix(h.Name, "/")] = true
+					setupFiles[strings.TrimPrefix(h.Name, "/")] = struct{}{}
 				}
 			}
 			for path := range tt.certData {
-				setupFiles[path] = true
+				setupFiles[path] = struct{}{}
 			}
 
 			// Walk the entire filesystem to catch unexpected files.
@@ -640,7 +639,7 @@ func TestInstallCertificates(t *testing.T) {
 				if d.IsDir() {
 					return nil
 				}
-				if setupFiles[path] {
+				if _, ok := setupFiles[path]; ok {
 					return nil
 				}
 				if _, ok := tt.wantFiles[path]; !ok {
@@ -685,8 +684,8 @@ func TestWriteCABundleChecksums(t *testing.T) {
 		o:  options.Options{SourceDateEpoch: epoch},
 		fs: fsys,
 	}
-	if err := bc.writeCABundleChecksums(context.Background()); err != nil {
-		t.Fatalf("writeCABundleChecksums() error = %v", err)
+	if err := bc.writeCABundleChecksums(t.Context()); err != nil {
+		t.Fatalf("writeCABundleChecksums() error: got = %v, want = nil", err)
 	}
 
 	wantSidecars := map[string][]byte{
@@ -697,7 +696,7 @@ func TestWriteCABundleChecksums(t *testing.T) {
 	for path, want := range wantSidecars {
 		got, err := fsys.ReadFile(path)
 		if err != nil {
-			t.Fatalf("expected sidecar %s: %v", path, err)
+			t.Fatalf("read sidecar %s: got error = %v, want = nil", path, err)
 		}
 		if diff := cmp.Diff(want, got); diff != "" {
 			t.Errorf("sidecar content mismatch for %s (-want +got):\n%s", path, diff)
@@ -725,8 +724,8 @@ func TestWriteCABundleChecksumsNoBundles(t *testing.T) {
 		fs: fsys,
 	}
 	// No bundles present: should be a no-op, not an error.
-	if err := bc.writeCABundleChecksums(context.Background()); err != nil {
-		t.Fatalf("writeCABundleChecksums() error = %v", err)
+	if err := bc.writeCABundleChecksums(t.Context()); err != nil {
+		t.Fatalf("writeCABundleChecksums() error: got = %v, want = nil", err)
 	}
 	for _, p := range slices.Concat(caBundlePaths, javaTruststorePaths) {
 		if _, err := fsys.Stat(caBundleChecksumSidecar(p)); err == nil {

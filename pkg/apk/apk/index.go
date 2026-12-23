@@ -117,7 +117,7 @@ func (i *indexCache) get(ctx context.Context, repoName, repoURL string, keys map
 		if asURL.Scheme == "http" {
 			// Once per URL: get runs for every resolve, cache hits included.
 			if _, seen := plainHTTPWarned.LoadOrStore(u, struct{}{}); !seen {
-				clog.FromContext(ctx).Warnf("fetching repository index %s over plain HTTP; only its signature protects it in transit, prefer https://", asURL.Redacted())
+				clog.WarnContextf(ctx, "fetching repository index %s over plain HTTP; only its signature protects it in transit, prefer https://", asURL.Redacted())
 			}
 		}
 
@@ -422,7 +422,7 @@ func verifyIndexSignature(ctx context.Context, u string, keys map[string][]byte,
 				// proper extension. Here we accept matching keys without proper extension.
 				keyfile = trimmedKeyFile
 			} else {
-				clog.FromContext(ctx).Warnf("skipping signature %q due to missing keyfile: %q", signatureFile.Name, keyfile)
+				clog.WarnContextf(ctx, "skipping signature %q due to missing keyfile: %q", signatureFile.Name, keyfile)
 				// Ignore this signature if we don't have the key
 				continue
 			}
@@ -492,7 +492,7 @@ func verifyIndexSignature(ctx context.Context, u string, keys map[string][]byte,
 				verified = true
 				break
 			} else {
-				clog.FromContext(ctx).Warnf("failed to verify signature for keyfile %q: %v", sig.KeyID, err)
+				clog.WarnContextf(ctx, "failed to verify signature for keyfile %q: %v", sig.KeyID, err)
 			}
 		}
 		if !verified {

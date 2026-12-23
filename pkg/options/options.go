@@ -15,12 +15,14 @@
 package options
 
 import (
+	"context"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"runtime"
 	"time"
+
+	"github.com/chainguard-dev/clog"
 
 	"chainguard.dev/apko/pkg/apk/apk"
 	"chainguard.dev/apko/pkg/apk/auth"
@@ -115,7 +117,7 @@ func (o *Options) TempDir() string {
 
 	path, err := os.MkdirTemp(os.TempDir(), "apko-temp-*")
 	if err != nil {
-		log.Fatalf("creating tempdir: %v", err)
+		clog.FatalContextf(context.Background(), "creating tempdir: %v", err)
 	}
 	o.TempDirPath = path
 	return o.TempDirPath

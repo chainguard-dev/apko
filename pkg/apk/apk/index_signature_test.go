@@ -18,7 +18,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -97,7 +96,7 @@ func TestSortSignaturesByStrength(t *testing.T) {
 // signTestIndexWith prepends a signature segment carrying one entry per
 // (name, digest) pair, each a PKCS#1 v1.5 signature over index by the corresponding signer.
 // corrupt names the entries whose signature bytes are flipped.
-func signTestIndexWith(t *testing.T, signers map[crypto.Hash]testIndexKey, index []byte, entries []crypto.Hash, corrupt map[crypto.Hash]bool) []byte {
+func signTestIndexWith(t *testing.T, signers map[crypto.Hash]testIndexKey, index []byte, entries []crypto.Hash, corrupt map[crypto.Hash]struct{}) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
@@ -108,7 +107,7 @@ func signTestIndexWith(t *testing.T, signers map[crypto.Hash]testIndexKey, index
 		_, _ = hh.Write(index)
 		sig, err := rsa.SignPKCS1v15(rand.Reader, key.priv, h, hh.Sum(nil))
 		require.NoError(t, err)
-		if corrupt[h] {
+		if _, ok := corrupt[h]; ok {
 			sig[len(sig)/2] ^= 0xff
 		}
 		prefix := map[crypto.Hash]string{crypto.SHA1: ".SIGN.RSA.", crypto.SHA256: ".SIGN.RSA256."}[h]
@@ -135,7 +134,7 @@ func TestVerifyIndexSignatureOrder(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		entries         []crypto.Hash
-		corrupt         map[crypto.Hash]bool
+		corrupt         map[crypto.Hash]struct{}
 		wantErr         bool
 		wantWarn        bool
 		attemptedRSA256 bool
@@ -145,12 +144,12 @@ func TestVerifyIndexSignatureOrder(t *testing.T) {
 		"sha1 listed first, both ok": {entries: []crypto.Hash{crypto.SHA1, crypto.SHA256}},
 		"sha1 only":                  {entries: []crypto.Hash{crypto.SHA1}, wantWarn: true},
 		"unknown rsa256, known sha1": {entries: []crypto.Hash{crypto.SHA256, crypto.SHA1}, unknownRSA256: true, wantWarn: true, attemptedRSA256: false},
-		"rsa256 corrupt, sha1 ok":    {entries: []crypto.Hash{crypto.SHA256, crypto.SHA1}, corrupt: map[crypto.Hash]bool{crypto.SHA256: true}, wantWarn: true, attemptedRSA256: true},
-		"both corrupt":               {entries: []crypto.Hash{crypto.SHA256, crypto.SHA1}, corrupt: map[crypto.Hash]bool{crypto.SHA256: true, crypto.SHA1: true}, wantErr: true},
+		"rsa256 corrupt, sha1 ok":    {entries: []crypto.Hash{crypto.SHA256, crypto.SHA1}, corrupt: map[crypto.Hash]struct{}{crypto.SHA256: {}}, wantWarn: true, attemptedRSA256: true},
+		"both corrupt":               {entries: []crypto.Hash{crypto.SHA256, crypto.SHA1}, corrupt: map[crypto.Hash]struct{}{crypto.SHA256: {}, crypto.SHA1: {}}, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs bytes.Buffer
-			ctx := clog.WithLogger(context.Background(), clog.New(slog.NewTextHandler(&logs, nil)))
+			ctx := clog.WithLogger(t.Context(), clog.New(slog.NewTextHandler(&logs, nil)))
 
 			signers := map[crypto.Hash]testIndexKey{crypto.SHA1: key, crypto.SHA256: key}
 			if tc.unknownRSA256 {

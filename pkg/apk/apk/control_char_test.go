@@ -590,12 +590,12 @@ func TestAddInstalledPackageRoundTripsLegitimateNames(t *testing.T) {
 		t.Errorf("Description round trip = %q, want %q", added.Description, pkg.Description)
 	}
 
-	recorded := make(map[string]bool, len(added.Files))
+	recorded := make(map[string]struct{}, len(added.Files))
 	for _, f := range added.Files {
-		recorded[f.Name] = true
+		recorded[f.Name] = struct{}{}
 	}
 	for _, want := range wantFiles {
-		if !recorded[want] {
+		if _, ok := recorded[want]; !ok {
 			got := make([]string, 0, len(added.Files))
 			for _, f := range added.Files {
 				got = append(got, f.Name)

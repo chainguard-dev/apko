@@ -272,11 +272,14 @@ func TestFilteredResolverMatchesSubset(t *testing.T) {
 		want:   []string{"ld-linux-2.38-r10", "foo-1-r0", "glibc-2.38-r10"},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
-			hidden := map[string]bool{}
+			hidden := map[string]struct{}{}
 			for _, h := range tc.hidden {
-				hidden[h] = true
+				hidden[h] = struct{}{}
 			}
-			keep := func(pkg *Package) bool { return !hidden[pkgKey(pkg)] }
+			keep := func(pkg *Package) bool {
+				_, isHidden := hidden[pkgKey(pkg)]
+				return !isHidden
+			}
 
 			got, err := requireSameResolution(t, tc.pkgs, keep, tc.world)
 			if tc.wantErr {
@@ -311,11 +314,11 @@ func TestFilteredResolverMatchesSubsetRandom(t *testing.T) {
 	var resolved, failed int
 	for i := range 200 {
 		fraction := 0.9 + 0.1*rng.Float64()
-		members := make(map[*Package]bool, len(all))
+		members := make(map[*Package]struct{}, len(all))
 		var visible []*Package
 		for _, pkg := range all {
 			if rng.Float64() < fraction {
-				members[pkg] = true
+				members[pkg] = struct{}{}
 				visible = append(visible, pkg)
 			}
 		}
@@ -333,7 +336,7 @@ func TestFilteredResolverMatchesSubsetRandom(t *testing.T) {
 		world = slices.Compact(world)
 
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
-			if _, err := requireSameResolution(t, all, func(pkg *Package) bool { return members[pkg] }, world); err != nil {
+			if _, err := requireSameResolution(t, all, func(pkg *Package) bool { _, ok := members[pkg]; return ok }, world); err != nil {
 				failed++
 			} else {
 				resolved++

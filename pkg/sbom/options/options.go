@@ -15,10 +15,11 @@
 package options
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"path/filepath"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -133,7 +134,7 @@ func (pq PurlQualifiers) String() string {
 	}
 
 	// sort for deterministic qualifier order
-	sort.Slice(q, func(i int, j int) bool { return q[i].Key < q[j].Key })
+	slices.SortFunc(q, func(a, b purl.Qualifier) int { return cmp.Compare(a.Key, b.Key) })
 	var s string
 	for _, qualifier := range q {
 		if s != "" {

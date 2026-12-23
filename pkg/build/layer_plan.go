@@ -318,14 +318,14 @@ func digestFiles(ctx context.Context, fsys apkfs.FullFS, planners []*planner) er
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(runtime.GOMAXPROCS(0))
-	queued := map[string]bool{}
+	queued := map[string]struct{}{}
 	for _, pl := range planners {
 		for _, f := range pl.files {
 			name := pl.plan.entries[f.index].Header.Name
-			if queued[name] {
+			if _, ok := queued[name]; ok {
 				continue
 			}
-			queued[name] = true
+			queued[name] = struct{}{}
 			g.Go(func() error {
 				d, err := fileDigest(gctx, fsys, name, f.info)
 				if err != nil {

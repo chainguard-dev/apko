@@ -16,9 +16,10 @@ package main
 
 import (
 	"context"
-	"log"
 	"os"
 	"os/signal"
+
+	"github.com/chainguard-dev/clog"
 
 	"chainguard.dev/apko/internal/cli"
 
@@ -28,7 +29,7 @@ import (
 
 func main() {
 	if err := mainE(); err != nil {
-		log.Fatalf("error during command execution: %v", err)
+		clog.FatalContextf(context.Background(), "error during command execution: %v", err)
 	}
 }
 
