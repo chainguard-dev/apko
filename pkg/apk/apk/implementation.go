@@ -80,6 +80,7 @@ type APK struct {
 	jwksAllowedOrigins   []string
 	packageGetter        PackageGetter
 	sizeLimits           *SizeLimits
+	liveRoot             bool
 
 	keysMu      sync.RWMutex
 	keys        map[string][]byte
@@ -182,7 +183,29 @@ func New(ctx context.Context, options ...Option) (*APK, error) {
 		auth:                 opt.auth,
 		packageGetter:        packageGetter,
 		sizeLimits:           opt.sizeLimits,
+		liveRoot:             opt.liveRoot,
 	}, nil
+}
+
+// LoadInstalledOwners records which installed package owns each file listed in
+// the installed database, so that installing over an existing root can tell a
+// file owned by another package from one nothing owns. It is only needed for
+// roots that already have packages installed (see WithLiveRoot).
+func (a *APK) LoadInstalledOwners() error {
+	installed, err := a.GetInstalled()
+	if err != nil {
+		return err
+	}
+	for _, ip := range installed {
+		pkg := ip.Package
+		for _, h := range ip.Files {
+			if h.Typeflag == tar.TypeDir {
+				continue
+			}
+			a.installedFiles[h.Name] = &pkg
+		}
+	}
+	return nil
 }
 
 func (a *APK) addkey(key Key) {
