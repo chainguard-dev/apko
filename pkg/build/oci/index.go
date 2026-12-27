@@ -151,8 +151,16 @@ func BuildIndex(outfile string, idx v1.ImageIndex, tags []string) (name.Digest, 
 		}
 		parsedTags = append(parsedTags, parsedTag)
 	}
+	archCount := map[string]int{}
+	for _, m := range manifest.Manifests {
+		archCount[m.Platform.Architecture]++
+	}
 	for _, m := range manifest.Manifests {
 		arch := m.Platform.Architecture
+		// arm/v6 and arm/v7 share an architecture, so their tags need the variant.
+		if archCount[arch] > 1 {
+			arch += "/" + m.Platform.Variant
+		}
 		img, err := idx.Image(m.Digest)
 		if err != nil {
 			return name.Digest{}, fmt.Errorf("failed to get image for manifest %s: %w", m.Digest, err)
