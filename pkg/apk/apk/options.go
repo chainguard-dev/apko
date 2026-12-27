@@ -42,6 +42,7 @@ type opts struct {
 	transport          http.RoundTripper
 	packageGetter      PackageGetter
 	sizeLimits         *SizeLimits
+	liveRoot           bool
 }
 
 // SizeLimits configures maximum sizes for various APK operations.
@@ -120,6 +121,19 @@ func WithCache(cacheDir string, offline bool, shared *Cache) Option {
 			shared: shared,
 		}
 		o.offline = offline
+		return nil
+	}
+}
+
+// WithLiveRoot declares that the filesystem is a live, already-populated root
+// (e.g. a running container) rather than an image being assembled from
+// scratch. Files that already exist on disk and are not owned by any installed
+// package are replaced, matching apk-tools, instead of failing the install.
+// Callers should also call LoadInstalledOwners so ownership of files from
+// previously installed packages is known.
+func WithLiveRoot(live bool) Option {
+	return func(o *opts) error {
+		o.liveRoot = live
 		return nil
 	}
 }
