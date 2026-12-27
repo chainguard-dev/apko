@@ -140,6 +140,9 @@ func (ic *ImageConfiguration) MergeInto(target *ImageConfiguration) error {
 	if target.Certificates == nil {
 		target.Certificates = ic.Certificates
 	}
+	if target.VCSUrl == "" {
+		target.VCSUrl = ic.VCSUrl
+	}
 	if len(target.Archs) == 0 {
 		target.Archs = ic.Archs
 	}

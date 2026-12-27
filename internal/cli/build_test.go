@@ -158,3 +158,42 @@ func TestBuildWithBase(t *testing.T) {
 
 	require.Equal(t, want, got)
 }
+
+func TestBuildKeepsVCSUrl(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "apko.yaml")
+	require.NoError(t, os.WriteFile(config, []byte(`contents:
+  keyring:
+    - ./testdata/melange.rsa.pub
+  repositories:
+    - ./testdata/packages
+  packages:
+    - replayout
+vcs-url: https://github.com/example/images.git@0123abc
+`), 0o600))
+
+	out, sbomPath := t.TempDir(), t.TempDir()
+	archs := types.ParseArchitectures([]string{"amd64", "arm64"})
+	opts := []build.Option{build.WithConfig(config, []string{}), build.WithSBOMGenerators(spdx.New())}
+	require.NoError(t, cli.BuildCmd(t.Context(), "vcs:latest", out, archs, []string{}, true, sbomPath, withIsolatedDirs(t, opts...)...))
+
+	root, err := layout.ImageIndexFromPath(out)
+	require.NoError(t, err)
+	index, err := root.IndexManifest()
+	require.NoError(t, err)
+	require.Len(t, index.Manifests, 2)
+
+	for _, desc := range index.Manifests {
+		img, err := root.Image(desc.Digest)
+		require.NoError(t, err)
+		manifest, err := img.Manifest()
+		require.NoError(t, err)
+		require.Equal(t, "https://github.com/example/images.git", manifest.Annotations["org.opencontainers.image.source"])
+		require.Equal(t, "0123abc", manifest.Annotations["org.opencontainers.image.revision"])
+	}
+
+	for _, sbom := range []string{"sbom-x86_64.spdx.json", "sbom-aarch64.spdx.json"} {
+		got, err := os.ReadFile(filepath.Join(sbomPath, sbom))
+		require.NoError(t, err)
+		require.Contains(t, string(got), "github.com/example/images", sbom)
+	}
+}
