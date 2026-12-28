@@ -486,11 +486,16 @@ func cacheFileFromEtag(cacheFile, etag string) (string, error) {
 		cacheDir = filepath.Join(cacheDir, filepath.Base(cacheFile))
 	}
 
-	absPath, err := filepath.Abs(filepath.Join(cacheDir, etag+ext))
+	absDir, err := filepath.Abs(cacheDir)
 	if err != nil {
 		return "", err
 	}
-	if !strings.HasPrefix(absPath, cacheDir) {
+	absPath, err := filepath.Abs(filepath.Join(absDir, etag+ext))
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(absDir, absPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("unsafe etag value: %q", etag)
 	}
 
