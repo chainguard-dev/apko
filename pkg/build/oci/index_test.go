@@ -17,13 +17,18 @@ package oci
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/static"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	ggcrtypes "github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/stretchr/testify/require"
 
@@ -160,4 +165,58 @@ func TestGenerateIndex_PropagatesOSFeaturesFromBaseImage(t *testing.T) {
 	require.NotNil(t, mf.Manifests[0].Platform, "index descriptor has no platform")
 	require.Equal(t, []string{"example-feature"}, mf.Manifests[0].Platform.OSFeatures,
 		"a base image's os.features must reach the index platform descriptor")
+}
+
+// Both 32-bit arm architectures share the OCI architecture "arm", so their
+// per-arch tags must carry the variant or one image is left out of the tarball.
+func TestBuildIndex_ArmVariants(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+
+	imgs := map[types.Architecture]v1.Image{}
+	for _, a := range []string{"arm/v6", "arm/v7"} {
+		arch := types.ParseArchitecture(a)
+		img, err := BuildImageFromLayer(ctx, empty.Image, static.NewLayer([]byte(a), ggcrtypes.OCILayer), types.ImageConfiguration{}, now, arch)
+		require.NoError(t, err)
+		imgs[arch] = img
+	}
+	_, idx, err := GenerateIndex(ctx, types.ImageConfiguration{}, imgs, now)
+	require.NoError(t, err)
+
+	out := filepath.Join(t.TempDir(), "image.tar")
+	_, err = BuildIndex(out, idx, []string{"example.com/img:latest"})
+	require.NoError(t, err)
+
+	for arch, tag := range map[string]string{"arm/v6": "latest-arm_v6", "arm/v7": "latest-arm_v7"} {
+		ref, err := name.NewTag("example.com/img:" + tag)
+		require.NoError(t, err)
+		got, err := tarball.ImageFromPath(out, &ref)
+		require.NoError(t, err)
+		want, err := imgs[types.ParseArchitecture(arch)].ConfigName()
+		require.NoError(t, err)
+		have, err := got.ConfigName()
+		require.NoError(t, err)
+		require.Equal(t, want, have, tag)
+	}
+}
+
+// A lone arm image is unambiguous, so its tag leaves out the variant.
+func TestBuildIndex_SingleArmVariant(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+
+	arch := types.ParseArchitecture("arm/v7")
+	img, err := BuildImageFromLayer(ctx, empty.Image, static.NewLayer([]byte("hello"), ggcrtypes.OCILayer), types.ImageConfiguration{}, now, arch)
+	require.NoError(t, err)
+	_, idx, err := GenerateIndex(ctx, types.ImageConfiguration{}, map[types.Architecture]v1.Image{arch: img}, now)
+	require.NoError(t, err)
+
+	out := filepath.Join(t.TempDir(), "image.tar")
+	_, err = BuildIndex(out, idx, []string{"example.com/img:latest"})
+	require.NoError(t, err)
+
+	manifest, err := tarball.LoadManifest(func() (io.ReadCloser, error) { return os.Open(out) })
+	require.NoError(t, err)
+	require.Len(t, manifest, 1)
+	require.Equal(t, []string{"example.com/img:latest-arm"}, manifest[0].RepoTags)
 }
