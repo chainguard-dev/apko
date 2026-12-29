@@ -110,8 +110,9 @@ func BuildImageFromLayers(ctx context.Context, baseImage v1.Image, layers []v1.L
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
-	if ic.VCSUrl != "" {
-		if url, hash, ok := strings.Cut(ic.VCSUrl, "@"); ok {
+	// MergeInto leaves out the VCS URL, so read it from the original.
+	if oic.VCSUrl != "" {
+		if url, hash, ok := strings.Cut(oic.VCSUrl, "@"); ok {
 			annotations["org.opencontainers.image.source"] = url
 			annotations["org.opencontainers.image.revision"] = hash
 		}

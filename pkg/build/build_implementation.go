@@ -498,7 +498,11 @@ func (bc *Context) WriteEtcApkoConfig(_ context.Context) error {
 	if err != nil {
 		return fmt.Errorf("creating /etc/apko.json: %w", err)
 	}
-	if err := json.NewEncoder(f).Encode(bc.ic); err != nil {
+	// The VCS URL names a commit. Leave it out, so that a new commit alone
+	// doesn't change the layer.
+	ic := bc.ic
+	ic.VCSUrl = ""
+	if err := json.NewEncoder(f).Encode(ic); err != nil {
 		return fmt.Errorf("encoding image config: %w", err)
 	}
 	if err := f.Close(); err != nil {

@@ -15,14 +15,19 @@
 package cli_test
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/validate"
 	"github.com/stretchr/testify/require"
 
@@ -157,4 +162,112 @@ func TestBuildWithBase(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, want, got)
+}
+
+func TestBuildKeepsVCSUrl(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "apko.yaml")
+	require.NoError(t, os.WriteFile(config, []byte(`contents:
+  keyring:
+    - ./testdata/melange.rsa.pub
+  repositories:
+    - ./testdata/packages
+  packages:
+    - replayout
+vcs-url: https://github.com/example/images.git@0123abc
+`), 0o600))
+
+	out, sbomPath := t.TempDir(), t.TempDir()
+	archs := types.ParseArchitectures([]string{"amd64", "arm64"})
+	opts := []build.Option{build.WithConfig(config, []string{}), build.WithSBOMGenerators(spdx.New())}
+	require.NoError(t, cli.BuildCmd(t.Context(), "vcs:latest", out, archs, []string{}, true, sbomPath, withIsolatedDirs(t, opts...)...))
+
+	root, err := layout.ImageIndexFromPath(out)
+	require.NoError(t, err)
+	index, err := root.IndexManifest()
+	require.NoError(t, err)
+	require.Len(t, index.Manifests, 2)
+
+	for _, desc := range index.Manifests {
+		img, err := root.Image(desc.Digest)
+		require.NoError(t, err)
+		manifest, err := img.Manifest()
+		require.NoError(t, err)
+		require.Equal(t, "https://github.com/example/images.git", manifest.Annotations["org.opencontainers.image.source"])
+		require.Equal(t, "0123abc", manifest.Annotations["org.opencontainers.image.revision"])
+
+		config := readImageFile(t, img, "etc/apko.json")
+		require.Contains(t, string(config), "replayout")
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(config, &fields))
+		require.NotContains(t, fields, "vcs-url")
+	}
+
+	for _, sbom := range []string{"sbom-x86_64.spdx.json", "sbom-aarch64.spdx.json"} {
+		got, err := os.ReadFile(filepath.Join(sbomPath, sbom))
+		require.NoError(t, err)
+		var doc spdx.Document
+		require.NoError(t, json.Unmarshal(got, &doc))
+		i := slices.IndexFunc(doc.Packages, func(p spdx.Package) bool { return p.PrimaryPurpose == "SOURCE" })
+		require.GreaterOrEqual(t, i, 0, "%s has no source package", sbom)
+		require.Equal(t, "https://github.com/example/images.git@0123abc", doc.Packages[i].DownloadLocation, sbom)
+		require.Equal(t, "0123abc", doc.Packages[i].Version, sbom)
+	}
+}
+
+func readImageFile(t *testing.T, img v1.Image, path string) []byte {
+	t.Helper()
+
+	rc := mutate.Extract(img)
+	defer rc.Close()
+	tr := tar.NewReader(rc)
+	for {
+		hdr, err := tr.Next()
+		require.NoError(t, err, "finding %s", path)
+		if hdr.Name == path {
+			content, err := io.ReadAll(tr)
+			require.NoError(t, err)
+			return content
+		}
+	}
+}
+
+// The commit in vcs-url reaches the annotations and SBOMs, but not the layers:
+// a new commit alone must not change what is installed.
+func TestBuildVCSUrlKeepsLayers(t *testing.T) {
+	layers := func(commit string) []string {
+		config := filepath.Join(t.TempDir(), "apko.yaml")
+		require.NoError(t, os.WriteFile(config, []byte(`contents:
+  keyring:
+    - ./testdata/melange.rsa.pub
+  repositories:
+    - ./testdata/packages
+  packages:
+    - replayout
+vcs-url: https://github.com/example/images.git@`+commit+"\n"), 0o600))
+
+		out := t.TempDir()
+		archs := types.ParseArchitectures([]string{"amd64", "arm64"})
+		opts := []build.Option{build.WithConfig(config, []string{})}
+		require.NoError(t, cli.BuildCmd(t.Context(), "vcs:latest", out, archs, []string{}, false, "", withIsolatedDirs(t, opts...)...))
+
+		root, err := layout.ImageIndexFromPath(out)
+		require.NoError(t, err)
+		index, err := root.IndexManifest()
+		require.NoError(t, err)
+		require.Len(t, index.Manifests, 2)
+
+		var digests []string
+		for _, desc := range index.Manifests {
+			img, err := root.Image(desc.Digest)
+			require.NoError(t, err)
+			manifest, err := img.Manifest()
+			require.NoError(t, err)
+			for _, layer := range manifest.Layers {
+				digests = append(digests, layer.Digest.String())
+			}
+		}
+		return digests
+	}
+
+	require.Equal(t, layers("0123abc"), layers("4567def"))
 }

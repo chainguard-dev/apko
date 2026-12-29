@@ -255,6 +255,11 @@ func buildImageComponents(ctx context.Context, workDir string, archs []types.Arc
 	if err != nil {
 		return nil, nil, fmt.Errorf("locking config: %w", err)
 	}
+	// Locked configs leave out the VCS URL. The per-arch annotations and SBOMs
+	// need it.
+	for _, locked := range configs {
+		locked.VCSUrl = ic.VCSUrl
+	}
 
 	for arch, ic := range configs {
 		errg.Go(func() error {
