@@ -1350,3 +1350,21 @@ func TestDisqualifyingOtherArchitectures(t *testing.T) {
 	_, _, err := resolver.GetPackagesWithDependencies(context.Background(), names, byArch)
 	require.ErrorContains(t, err, "package \"onlyinarm64-1.0.0.apk\" not available for arch \"x86_64\"")
 }
+
+func TestRepositoryOrderBreaksVersionTies(t *testing.T) {
+	index := func(uri, version string) *RepositoryWithIndex {
+		repo := Repository{URI: uri}
+		return repo.WithIndex(&APKIndex{Packages: []*Package{{Name: "lib", Version: version}}})
+	}
+	first := index("https://z.example", "1.0-r0")
+	second := index("https://a.example", "1.0-r0")
+	newer := index("https://new.example", "1.0-r1")
+	for _, indexes := range [][]*RepositoryWithIndex{{first, second}, {second, first}} {
+		resolver := NewPkgResolver(t.Context(), testNamedRepositoryFromIndexes(append(indexes, newer)))
+		got, err := resolver.ResolvePackage("lib", nil)
+		require.NoError(t, err)
+		require.Len(t, got, 3)
+		require.Equal(t, "1.0-r1", got[0].Version)
+		require.Equal(t, indexes[0].Packages()[0].Repository().URI, got[1].Repository().URI)
+	}
+}

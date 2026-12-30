@@ -615,3 +615,12 @@ func TestRuntimeKeyringSerializationCarriesContentNotPath(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRepositoriesPreservesPriority(t *testing.T) {
+	bc := &Context{}
+	bc.ic.Contents.BuildRepositories = []string{"z-build", "shared"}
+	bc.ic.Contents.Repositories = []string{"z-variant", "a-main", "shared"}
+	bc.o.ExtraBuildRepos = []string{"a-extra", "z-build"}
+	bc.o.ExtraRepos = []string{"b-extra", "a-main"}
+	require.Equal(t, []string{"z-build", "shared", "z-variant", "a-main", "a-extra", "b-extra"}, bc.buildRepositories())
+}

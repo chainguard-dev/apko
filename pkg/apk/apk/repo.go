@@ -1263,7 +1263,8 @@ func cachedResolvePackageNameVersionPin(pkgName string) ParsedConstraint {
 // are named "a", but others that provided "a". In that case, we should look not at the
 // version of the package, but the version of "a" that the package provides.
 func (p *PkgResolver) sortPackages(pkgs []*repositoryPackage, compare *RepositoryPackage, name string, existing map[string]*RepositoryPackage, existingOrigins originVersions, pin string) {
-	slices.SortFunc(pkgs, p.comparePackages(compare, name, existing, existingOrigins, pin))
+	// Keep repository order when all package preferences tie.
+	slices.SortStableFunc(pkgs, p.comparePackages(compare, name, existing, existingOrigins, pin))
 }
 
 func (p *PkgResolver) comparePackages(compare *RepositoryPackage, name string, existing map[string]*RepositoryPackage, existingOrigins originVersions, pin string) func(a, b *repositoryPackage) int { //nolint:gocyclo
