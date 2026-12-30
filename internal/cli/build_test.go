@@ -271,3 +271,61 @@ vcs-url: https://github.com/example/images.git@`+commit+"\n"), 0o600))
 
 	require.Equal(t, layers("0123abc"), layers("4567def"))
 }
+
+func TestBuildFromLockFileMatchesConfig(t *testing.T) {
+	unsetSourceDateEpoch(t)
+
+	// Each package depends on the next: package-y, package-x,
+	// pretend-baselayout. They install in the reverse of that order, which is
+	// not alphabetical.
+	config := filepath.Join(t.TempDir(), "apko.yaml")
+	require.NoError(t, os.WriteFile(config, []byte(`contents:
+  keyring:
+    - ./testdata/melange.rsa.pub
+    - ./testdata/private_packages/private_pkg_key.rsa.pub
+  repositories:
+    - ./testdata/packages
+    - ./testdata/private_packages/packages
+  packages:
+    - package-y
+    - "!custom-ca-certs-1"
+`), 0o600))
+	archs := types.ParseArchitectures([]string{"amd64", "arm64"})
+
+	lockfile := filepath.Join(t.TempDir(), "apko.lock.json")
+	require.NoError(t, cli.LockCmd(t.Context(), lockfile, archs, withIsolatedDirs(t, build.WithConfig(config, []string{}))))
+
+	buildIndex := func(opts ...build.Option) v1.ImageIndex {
+		out := t.TempDir()
+		opts = append(opts, build.WithConfig(config, []string{}))
+		require.NoError(t, cli.BuildCmd(t.Context(), "lock:latest", out, archs, []string{}, false, "", withIsolatedDirs(t, opts...)...))
+		root, err := layout.ImageIndexFromPath(out)
+		require.NoError(t, err)
+		return root
+	}
+	packages := func(root v1.ImageIndex) map[string][]string {
+		index, err := root.IndexManifest()
+		require.NoError(t, err)
+		require.Len(t, index.Manifests, len(archs))
+		got := make(map[string][]string, len(index.Manifests))
+		for _, desc := range index.Manifests {
+			img, err := root.Image(desc.Digest)
+			require.NoError(t, err)
+			var ic types.ImageConfiguration
+			require.NoError(t, json.Unmarshal(readImageFile(t, img, "etc/apko.json"), &ic))
+			got[desc.Platform.Architecture] = ic.Contents.Packages
+		}
+		return got
+	}
+
+	fromConfig, fromLock := buildIndex(), buildIndex(build.WithLockFile(lockfile))
+	if diff := cmp.Diff(packages(fromConfig), packages(fromLock)); diff != "" {
+		t.Errorf("packages in etc/apko.json (-config, +lock file):\n%s", diff)
+	}
+
+	want, err := fromConfig.Digest()
+	require.NoError(t, err)
+	got, err := fromLock.Digest()
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+}

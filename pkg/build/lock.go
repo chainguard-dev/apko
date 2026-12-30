@@ -90,6 +90,12 @@ func LockImageConfigurationWithPackages(ctx context.Context, ic types.ImageConfi
 			}
 		}
 		pls = l.Arch2LockedPackages(input.Archs)
+		// The list is written to /etc/apko.json, so its order must match unify
+		// for both paths to give the same image. The installer reads its
+		// order from the lock file itself.
+		for _, pl := range pls {
+			sort.Strings(pl)
+		}
 	}
 
 	ics := make(map[string]*types.ImageConfiguration, len(mc.Contexts)+1)
