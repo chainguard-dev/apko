@@ -19,11 +19,16 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/chainguard-dev/clog"
 )
+
+// apk-tools places the repository tag before the version constraint.
+// Keep apko's trailing-tag syntax on the resolver side of the file boundary.
+var taggedWorldEntry = regexp.MustCompile(`^([^@=><~]+)(@[a-zA-Z0-9._-]+)([=><~]+[^@]+)$`)
 
 // GetWorld -  get list of packages that should be installed, according to /etc/apk/world
 func (a *APK) GetWorld() ([]string, error) {
@@ -36,7 +41,13 @@ func (a *APK) GetWorld() ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read world file: %w", err)
 	}
-	return strings.Fields(string(worldData)), nil
+	packages := strings.Fields(string(worldData))
+	for i, pkg := range packages {
+		if strings.Contains(pkg, "@") {
+			packages[i] = taggedWorldEntry.ReplaceAllString(pkg, "$1$3$2")
+		}
+	}
+	return packages, nil
 }
 
 // SetWorld sets the list of world packages intended to be installed.
@@ -47,7 +58,14 @@ func (a *APK) SetWorld(ctx context.Context, packages []string) error {
 
 	// sort them before writing
 	copied := make([]string, len(packages))
-	copy(copied, packages)
+	for i, pkg := range packages {
+		copied[i] = pkg
+		if strings.Contains(pkg, "@") {
+			if parts := packageNameRegex.FindStringSubmatch(pkg); parts != nil {
+				copied[i] = parts[1] + parts[5] + parts[2]
+			}
+		}
+	}
 	sort.Strings(copied)
 
 	data := strings.Join(copied, "\n") + "\n"

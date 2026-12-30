@@ -36,3 +36,25 @@ func TestGetWorld(t *testing.T) {
 	require.NoError(t, err, "unable to get world packages")
 	require.Equal(t, strings.Join(packages, " "), strings.Join(pkgs, " "), "expected packages %v, got %v", packages, pkgs)
 }
+
+func TestWorldRepositoryTags(t *testing.T) {
+	src := apkfs.NewMemFS()
+	require.NoError(t, src.MkdirAll("etc/apk", 0o755))
+	a, err := New(t.Context(), WithFS(src), WithIgnoreMknodErrors(ignoreMknodErrors))
+	require.NoError(t, err)
+
+	input := []string{"foo=1.0-r0@local", "bar@edge", "baz@my-repo>=2", "lib~3@edge", "plain=1"}
+	require.NoError(t, a.SetWorld(t.Context(), input))
+	require.Equal(t, "foo=1.0-r0@local", input[0])
+
+	want := "bar@edge\nbaz@my-repo>=2\nfoo@local=1.0-r0\nlib@edge~3\nplain=1\n"
+	for range 2 {
+		data, err := src.ReadFile(worldFilePath)
+		require.NoError(t, err)
+		require.Equal(t, want, string(data))
+		world, err := a.GetWorld()
+		require.NoError(t, err)
+		require.Equal(t, []string{"bar@edge", "baz>=2@my-repo", "foo=1.0-r0@local", "lib~3@edge", "plain=1"}, world)
+		require.NoError(t, a.SetWorld(t.Context(), world))
+	}
+}
