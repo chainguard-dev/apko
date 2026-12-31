@@ -168,18 +168,18 @@ func (m *memFS) WriteHeader(hdr tar.Header, tfs fs.FS, pkg *apk.Package) (bool, 
 			}
 		}
 
-		anode, err := m.writeHeader(hdr.Name, te)
+		anode, installed, err := m.writeHeader(hdr.Name, te)
 		if err != nil {
 			return false, fmt.Errorf("writing header for %q: %w", hdr.Name, err)
 		}
-		installed := anode != nil
 
-		// An entry's xattrs apply only to a regular file it installed. An
-		// entry that was not installed leaves the path to its owner. They are
-		// set on the node the entry created, not through its path: SetXattr
-		// resolves symlinks, and the node is a link when the header's mode
-		// carries the symlink type bits, whatever its typeflag.
-		if installed && hdr.Typeflag == tar.TypeReg {
+		// An entry's xattrs apply only to a regular file it installed, or to
+		// an identical one whose package it replaces. Any other entry leaves
+		// the path to its owner. They are set on the node writeHeader
+		// returned, not through its path: SetXattr resolves symlinks, and the
+		// node is a link when the header's mode carries the symlink type
+		// bits, whatever its typeflag.
+		if anode != nil && hdr.Typeflag == tar.TypeReg {
 			anode.mu.Lock()
 			for k, v := range hdr.PAXRecords {
 				if !strings.HasPrefix(k, xattrTarPAXRecordsPrefix) {
@@ -457,19 +457,22 @@ func (m *memFS) openFile(name string, flag int, perm fs.FileMode, linkCount int)
 	return newMemFile(anode, name, m, flag), nil
 }
 
-// writeHeader installs the entry at name and returns the node it created. It
-// returns a nil node when the entry is not installed.
-func (m *memFS) writeHeader(name string, te tarEntry) (*node, error) {
+// writeHeader installs the entry at name. It returns the node that takes the
+// entry's xattrs, and whether the entry was installed.
+//
+// The node is the one the entry created, or the existing one when the entry
+// was not installed but takesXattrs allows it. Otherwise it is nil.
+func (m *memFS) writeHeader(name string, te tarEntry) (*node, bool, error) {
 	parent := filepath.Dir(name)
 	base := filepath.Base(name)
 
 	parentAnode, err := m.getNode(parent)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if !parentAnode.dir {
-		return nil, fmt.Errorf("parent is not a directory")
+		return nil, false, fmt.Errorf("parent is not a directory")
 	}
 	if parentAnode.children == nil {
 		parentAnode.children = map[string]*node{}
@@ -490,14 +493,14 @@ func (m *memFS) writeHeader(name string, te tarEntry) (*node, error) {
 			te:         &te,
 		}
 		parentAnode.children[base] = anode
-		return anode, nil
+		return anode, true, nil
 	}
 
 	want, got := te, existing.te
 
 	if got == nil {
 		if existing.data == nil {
-			return nil, fmt.Errorf("conflicting file for %q has no tar entry", name)
+			return nil, false, fmt.Errorf("conflicting file for %q has no tar entry", name)
 		}
 
 		// This can happen when go-apk's InitKeyring conflicts with alpine-keys.
@@ -508,20 +511,23 @@ func (m *memFS) writeHeader(name string, te tarEntry) (*node, error) {
 		checksum := h.Sum(nil)
 
 		if bytes.Equal(want.checksum, checksum) {
-			return nil, nil
+			return nil, false, nil
 		}
 
-		return nil, fmt.Errorf("conflicting file for %q with checksum %x, existing has checksum %x", name, want.checksum, checksum)
+		return nil, false, fmt.Errorf("conflicting file for %q with checksum %x, existing has checksum %x", name, want.checksum, checksum)
 	}
 
 	// Files have the same checksum, that's fine.
 	if bytes.Equal(got.checksum, want.checksum) {
-		return nil, nil
+		if takesXattrs(existing, want) {
+			return existing, false, nil
+		}
+		return nil, false, nil
 	}
 
 	// If the existing file's package replaces the package we want to install, we don't need to write this file.
 	if slices.Contains(got.pkg.Replaces, want.pkg.Name) {
-		return nil, nil
+		return nil, false, nil
 	}
 
 	// Otherwise, determine if the package we are installing replaces the existing package.
@@ -532,7 +538,7 @@ func (m *memFS) writeHeader(name string, te tarEntry) (*node, error) {
 
 	// At this point we know the files conflict, but it's okay if this file replaces that one.
 	if !sameOrigin && !replaces {
-		return nil, apk.FileConflictError{
+		return nil, false, apk.FileConflictError{
 			Path: name,
 			Origins: map[string]string{
 				got.pkg.Name:  got.pkg.Origin,
@@ -554,7 +560,26 @@ func (m *memFS) writeHeader(name string, te tarEntry) (*node, error) {
 	parentAnode.children[base] = anode
 
 	// If we got here, they're different, but want replaces got, so it's all cool.
-	return anode, nil
+	return anode, true, nil
+}
+
+// takesXattrs reports whether existing takes the xattrs of want, an entry with
+// the same content that is not installed over it.
+//
+// It does only when want would have been installed had its content differed
+// because its package replaces the owner. A package can then add a file
+// capability to a binary it ships unchanged. Both must be regular files: a
+// symlink's checksum is that of its target path, which a regular file's content
+// can equal.
+func takesXattrs(existing *node, want tarEntry) bool {
+	if !existing.mode.IsRegular() || !want.header.FileInfo().Mode().IsRegular() {
+		return false
+	}
+	owner := existing.te.pkg
+	if owner == nil || want.pkg == nil {
+		return false
+	}
+	return slices.Contains(want.pkg.Replaces, owner.Name) && !slices.Contains(owner.Replaces, want.pkg.Name)
 }
 
 func (m *memFS) ReadFile(name string) ([]byte, error) {

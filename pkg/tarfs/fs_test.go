@@ -16,6 +16,7 @@ package tarfs_test
 
 import (
 	"archive/tar"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -485,9 +486,10 @@ func TestTarFSWriteHeaderKeepsSymlinkToDirectory(t *testing.T) {
 }
 
 // TestTarFSWriteHeaderAppliesXattrsOnlyWhenInstalled writes a second package's
-// file over a path another package already owns. When the entry is not
-// installed, none of its xattrs reach the owner's file. When it is, the file
-// carries the entry's xattrs and none of the owner's.
+// file over a path another package already owns. When the entry is installed,
+// the file carries the entry's xattrs and none of the owner's. When it is not,
+// the entry's xattrs reach the owner's file only if the content is the same and
+// the second package replaces the owner.
 func TestTarFSWriteHeaderAppliesXattrsOnlyWhenInstalled(t *testing.T) {
 	const path = "usr/bin/tool"
 	content := []byte("same bytes")
@@ -500,36 +502,71 @@ func TestTarFSWriteHeaderAppliesXattrsOnlyWhenInstalled(t *testing.T) {
 		return tar.Header{Name: path, Typeflag: tar.TypeReg, Mode: 0o755, Size: int64(len(data)), PAXRecords: pax}
 	}
 	capability := map[string]string{"security.capability": "caps"}
+	ownerOnly := map[string][]byte{"user.owner": []byte("tool")}
 
 	for _, tc := range []struct {
 		name      string
 		owner     *apk.Package
 		second    *apk.Package
 		data      []byte
+		mode      int64
 		conflict  bool
 		installed bool
+		want      map[string][]byte
 	}{{
 		name:   "same content from another origin",
 		owner:  &apk.Package{Name: "tool", Origin: "tool"},
 		second: &apk.Package{Name: "other", Origin: "other"},
 		data:   content,
+		want:   ownerOnly,
+	}, {
+		name:   "same content from the same origin",
+		owner:  &apk.Package{Name: "tool", Origin: "tool"},
+		second: &apk.Package{Name: "other", Origin: "tool"},
+		data:   content,
+		want:   ownerOnly,
+	}, {
+		name:   "same content, second package replaces the owner",
+		owner:  &apk.Package{Name: "tool", Origin: "tool"},
+		second: &apk.Package{Name: "other", Origin: "other", Replaces: []string{"tool"}},
+		data:   content,
+		want: map[string][]byte{
+			"user.owner":          []byte("tool"),
+			"security.capability": []byte("caps"),
+		},
+	}, {
+		name:   "same content, each package replaces the other",
+		owner:  &apk.Package{Name: "tool", Origin: "tool", Replaces: []string{"other"}},
+		second: &apk.Package{Name: "other", Origin: "other", Replaces: []string{"tool"}},
+		data:   content,
+		want:   ownerOnly,
+	}, {
+		name:   "same content with symlink mode bits, second package replaces the owner",
+		owner:  &apk.Package{Name: "tool", Origin: "tool"},
+		second: &apk.Package{Name: "other", Origin: "other", Replaces: []string{"tool"}},
+		data:   content,
+		mode:   0o120777,
+		want:   ownerOnly,
 	}, {
 		name:   "owner replaces the second package",
 		owner:  &apk.Package{Name: "tool", Origin: "tool", Replaces: []string{"other"}},
 		second: &apk.Package{Name: "other", Origin: "other"},
 		data:   []byte("different bytes"),
+		want:   ownerOnly,
 	}, {
 		name:     "different content from another origin",
 		owner:    &apk.Package{Name: "tool", Origin: "tool"},
 		second:   &apk.Package{Name: "other", Origin: "other"},
 		data:     []byte("different bytes"),
 		conflict: true,
+		want:     ownerOnly,
 	}, {
 		name:      "second package replaces the owner",
 		owner:     &apk.Package{Name: "tool", Origin: "tool"},
 		second:    &apk.Package{Name: "other", Origin: "other", Replaces: []string{"tool"}},
 		data:      []byte("different bytes"),
 		installed: true,
+		want:      map[string][]byte{"security.capability": []byte("caps")},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			tfs := tarfs.New()
@@ -539,7 +576,9 @@ func TestTarFSWriteHeaderAppliesXattrsOnlyWhenInstalled(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, installed)
 
-			installed, err = tfs.WriteHeader(header(tc.data, capability), nil, tc.second)
+			second := header(tc.data, capability)
+			second.Mode = cmp.Or(tc.mode, second.Mode)
+			installed, err = tfs.WriteHeader(second, nil, tc.second)
 			if tc.conflict {
 				var conflict apk.FileConflictError
 				require.ErrorAs(t, err, &conflict)
@@ -548,13 +587,9 @@ func TestTarFSWriteHeaderAppliesXattrsOnlyWhenInstalled(t *testing.T) {
 			}
 			require.Equal(t, tc.installed, installed)
 
-			want := map[string][]byte{"user.owner": []byte("tool")}
-			if tc.installed {
-				want = map[string][]byte{"security.capability": []byte("caps")}
-			}
 			xattrs, err := tfs.ListXattrs(path)
 			require.NoError(t, err)
-			require.Equal(t, want, xattrs)
+			require.Equal(t, tc.want, xattrs)
 		})
 	}
 }
