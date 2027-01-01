@@ -23,13 +23,25 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 )
 
+// Repository order breaks ties between identical package versions.
+// Keep the first occurrence, including across configuration and CLI flags.
+func uniqueRepositories(groups ...[]string) []string {
+	seen := sets.New[string]()
+	var repos []string
+	for _, group := range groups {
+		for _, repo := range group {
+			if !seen.Has(repo) {
+				seen.Insert(repo)
+				repos = append(repos, repo)
+			}
+		}
+	}
+	return repos
+}
+
 func (bc *Context) buildRepositories() []string {
-	return sets.List(
-		sets.New(bc.ic.Contents.BuildRepositories...).
-			Insert(bc.ic.Contents.Repositories...).
-			Insert(bc.o.ExtraBuildRepos...).
-			Insert(bc.o.ExtraRepos...),
-	)
+	return uniqueRepositories(bc.ic.Contents.BuildRepositories, bc.ic.Contents.Repositories,
+		bc.o.ExtraBuildRepos, bc.o.ExtraRepos)
 }
 
 func (bc *Context) postBuildSetApk(ctx context.Context) error {
@@ -39,11 +51,8 @@ func (bc *Context) postBuildSetApk(ctx context.Context) error {
 	//
 	// We do not include the build-time repositories here, because this is
 	// what defines the /etc/apk/repositories file in the final image.
-	runtimeRepos := sets.List(
-		sets.New(bc.ic.Contents.Repositories...).
-			Insert(bc.ic.Contents.RuntimeOnlyRepositories...).
-			Insert(bc.o.ExtraRepos...),
-	)
+	runtimeRepos := uniqueRepositories(bc.ic.Contents.Repositories,
+		bc.ic.Contents.RuntimeOnlyRepositories, bc.o.ExtraRepos)
 	if err := bc.apk.WriteRuntimeRepositories(ctx, runtimeRepos); err != nil {
 		return fmt.Errorf("failed to write apk repositories: %w", err)
 	}
