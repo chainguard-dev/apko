@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/sha256"
+	_ "crypto/sha512" // registers crypto.SHA512 for RSA512 index signatures
 	"errors"
 	"fmt"
 	"io"
@@ -438,8 +439,8 @@ func verifyIndexSignature(ctx context.Context, u string, keys map[string][]byte,
 				// Current best practice
 				digestAlgorithm = crypto.SHA256
 			case "RSA512":
-				// Too big, too slow, not compiled in
-				continue
+				// Needed for CNSA 1.0, which requires SHA-384 or stronger
+				digestAlgorithm = crypto.SHA512
 			default:
 				return 0, fmt.Errorf("unknown signature format: %s", signatureType)
 			}

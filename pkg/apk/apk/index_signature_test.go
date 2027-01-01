@@ -110,7 +110,7 @@ func signTestIndexWith(t *testing.T, signers map[crypto.Hash]testIndexKey, index
 		if _, ok := corrupt[h]; ok {
 			sig[len(sig)/2] ^= 0xff
 		}
-		prefix := map[crypto.Hash]string{crypto.SHA1: ".SIGN.RSA.", crypto.SHA256: ".SIGN.RSA256."}[h]
+		prefix := map[crypto.Hash]string{crypto.SHA1: ".SIGN.RSA.", crypto.SHA256: ".SIGN.RSA256.", crypto.SHA512: ".SIGN.RSA512."}[h]
 		require.NoError(t, tw.WriteHeader(&tar.Header{Name: prefix + key.name, Mode: 0o644, Size: int64(len(sig))}))
 		_, err = tw.Write(sig)
 		require.NoError(t, err)
@@ -179,4 +179,30 @@ func TestVerifyIndexSignatureOrder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestVerifyIndexSignatureRSA512(t *testing.T) {
+	key := newTestIndexKey(t)
+	keys := map[string][]byte{key.name: key.pub}
+	index := unsignedTestIndex(t, scanTestPackages(2))
+	const u = "https://example.invalid/x86_64/APKINDEX.tar.gz"
+	signers := map[crypto.Hash]testIndexKey{crypto.SHA256: key, crypto.SHA512: key}
+
+	for name, entries := range map[string][]crypto.Hash{
+		"rsa512 only":   {crypto.SHA512},
+		"rsa512+rsa256": {crypto.SHA256, crypto.SHA512},
+	} {
+		t.Run(name, func(t *testing.T) {
+			signed := signTestIndexWith(t, signers, index, entries, nil)
+			offset, err := verifyIndexSignature(t.Context(), u, keys, "x86_64", signed, &indexOpts{})
+			require.NoError(t, err)
+			require.Equal(t, index, signed[offset:])
+		})
+	}
+
+	t.Run("rsa512 corrupt", func(t *testing.T) {
+		signed := signTestIndexWith(t, signers, index, []crypto.Hash{crypto.SHA512}, map[crypto.Hash]struct{}{crypto.SHA512: {}})
+		_, err := verifyIndexSignature(t.Context(), u, keys, "x86_64", signed, &indexOpts{})
+		require.Error(t, err)
+	})
 }
