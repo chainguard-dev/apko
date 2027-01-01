@@ -17,8 +17,8 @@
 #   hack/test-erofs.sh ./examples/wolfi-base.yaml
 #
 # Requires: jq, mountpoint (util-linux), erofs-utils (fsck.erofs, dump.erofs),
-# the kernel erofs driver, and root (or passwordless sudo) for the mount.  Set APKO to use a binary
-# other than ./apko.  The --rw section needs a TMPDIR that overlayfs accepts
+# veritysetup (cryptsetup), the kernel erofs driver, and root (or passwordless
+# sudo) for the mount.  Set APKO to use a binary other than ./apko.  The --rw section needs a TMPDIR that overlayfs accepts
 # as an upperdir, which rules out tmpfs on older kernels.
 
 set -euo pipefail
@@ -41,7 +41,7 @@ fi
 # Resolved once: the mount sections run it through sudo.
 apko=$(readlink -f "${apko}")
 
-for tool in jq mountpoint fsck.erofs dump.erofs; do
+for tool in jq mountpoint fsck.erofs dump.erofs veritysetup; do
     command -v "${tool}" >/dev/null || {
         echo "missing required tool: ${tool}" >&2
         exit 1
@@ -118,6 +118,17 @@ plant_state() {
     }' >"$1/${state}"
 }
 
+# verify_verity MANIFEST INDEX BLOB.  cryptsetup reads the dm-verity superblock
+# where layer INDEX of MANIFEST says it is, and checks every block of BLOB
+# against the root digest there.
+verify_verity() {
+    local offset root
+    offset=$(jq -r ".layers[$2].annotations[\"org.erofs.dmverity.hash_offset\"]" "$1")
+    root=$(jq -r ".layers[$2].annotations[\"org.erofs.dmverity.root_digest\"]" "$1")
+    veritysetup verify --hash-offset="${offset}" "$3" "$3" "${root#sha256:}" ||
+        fail "layer $2 does not match its dm-verity annotations"
+}
+
 # Both listings are whitespace-delimited, so a path containing a space would
 # silently misalign them.  Fail instead.
 check_ls_whitespace() {
@@ -174,9 +185,14 @@ mediatype=$(jq -r '.layers[0].mediaType' "${out}/blobs/sha256/${manifest}")
 [ "${mediatype}" = "application/vnd.erofs" ] ||
     { echo "unexpected layer mediaType: ${mediatype}" >&2; exit 1; }
 
-# The blob is stored uncompressed, so digest == diffID == sha256 of the
-# filesystem image itself.  Anything else means a compression step crept in.
+# The blob is stored uncompressed, so digest == diffID == sha256 of the blob:
+# the filesystem image and its dm-verity hashes.  Anything else means a
+# compression step crept in.
 echo "${layer}  ${blob}" | sha256sum -c -
+
+# dm-verity hashes follow the filesystem, so every reader below also shows that it
+# is not confused by them.
+verify_verity "${out}/blobs/sha256/${manifest}" 0 "${blob}"
 
 echo "::group::fsck.erofs and dump.erofs"
 fsck.erofs -d3 "${blob}"
@@ -417,6 +433,7 @@ while read -r digest; do
         fail "unexpected mediaType on layer ${i}: ${mediatype}"
     echo "${digest#sha256:}  ${lblob}" | sha256sum -c -
     fsck.erofs -d3 "${lblob}" >/dev/null
+    verify_verity "${lmanifest}" "${i}" "${lblob}"
 
     lmnt=$(printf '%s/layer%02d' "${workdir}" "${i}")
     mkdir -p "${lmnt}"

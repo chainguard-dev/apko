@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"strings"
@@ -370,8 +371,15 @@ func newErofsLayerFile(tmpdir, pattern string) (*os.File, error) {
 // path and returns a v1.Layer wrapping it. For the raw `application/vnd.erofs`
 // media type the DiffID and Digest are identical: the SHA-256 of the on-wire
 // blob bytes (per spec §5.2). annotations, when non-empty, are surfaced on the
-// layer's descriptor via the LayerAnnotations() accessor.
+// layer's descriptor via the LayerAnnotations() accessor. A dm-verity hash tree
+// is appended to the file first, and its annotations join the layer's.
 func buildErofsLayerFromFile(path string, annotations map[string]string) (v1.Layer, error) {
+	anns, err := appendVerity(path)
+	if err != nil {
+		return nil, fmt.Errorf("adding dm-verity hashes: %w", err)
+	}
+	maps.Copy(anns, annotations)
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -393,7 +401,7 @@ func buildErofsLayerFromFile(path string, annotations map[string]string) (v1.Lay
 		path:        path,
 		hash:        hash,
 		size:        size,
-		annotations: annotations,
+		annotations: anns,
 	}, nil
 }
 

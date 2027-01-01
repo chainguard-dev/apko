@@ -27,6 +27,13 @@ const (
 	// an absent role means the layer is part of the overlay stack, or is the
 	// whole root filesystem in the single-layer case.
 	ErofsRoleAnnotation = "org.erofs.role"
+	// ErofsVerityHashOffsetAnnotation is the layer-descriptor annotation key
+	// for the byte offset of the dm-verity superblock and hash tree, which is
+	// the size of the filesystem before them (spec §3.5).
+	ErofsVerityHashOffsetAnnotation = "org.erofs.dmverity.hash_offset"
+	// ErofsVerityRootDigestAnnotation is the layer-descriptor annotation key
+	// for the root digest of the dm-verity hash tree (spec §3.5).
+	ErofsVerityRootDigestAnnotation = "org.erofs.dmverity.root_digest"
 	// ErofsRoleOverlayLower marks a layer as an overlayfs lowerdir. Spec §7
 	// step 1 treats this and an absent role identically, at any position.
 	ErofsRoleOverlayLower = "overlay-lower"

@@ -306,7 +306,7 @@ func TestSplitErofsLayers_LayersAreValidImages(t *testing.T) {
 		if i < len(layers)-1 {
 			require.Equal(t, types.ErofsRoleOverlayLower, anns[types.ErofsRoleAnnotation], "layer[%d]", i)
 		} else {
-			require.Empty(t, anns, "the final layer must carry no role annotation")
+			require.NotContains(t, anns, types.ErofsRoleAnnotation, "the final layer must carry no role annotation")
 		}
 
 		f, err := os.Open(erl.path)

@@ -208,7 +208,7 @@ erofsfuse out/blobs/sha256/$LAYER /mnt/apko-erofs
 fusermount3 -u /mnt/apko-erofs       # or `fusermount -u`
 ```
 
-`hack/test-erofs.sh` runs everything above in one go — build, `fsck.erofs`, kernel mount, a comparison of `apko erofs ls` against the mounted tree, and a round trip through `apko erofs mount` and `apko erofs umount` (read-only, `--rw`, a raw blob, and a tampered state file) — and is what the `EROFS` CI workflow executes.
+`hack/test-erofs.sh` runs everything above in one go — build, `fsck.erofs`, `veritysetup verify`, kernel mount, a comparison of `apko erofs ls` against the mounted tree, and a round trip through `apko erofs mount` and `apko erofs umount` (read-only, `--rw`, a raw blob, and a tampered state file) — and is what the `EROFS` CI workflow executes.
 
 ## Pulling from a registry
 
@@ -317,6 +317,48 @@ for d in mnt/lower*; do sudo umount "$d" 2>/dev/null || fusermount -u "$d"; done
 
 Production runtimes (containerd's erofs snapshotter, podman/CRI-O with the erofs-aware plugin, etc.) automate this assembly; the steps above are for verifying that an apko-built EROFS image really does compose into a valid rootfs.
 
+## Verified layers with dm-verity
+
+Every layer has a [dm-verity](https://docs.kernel.org/admin-guide/device-mapper/verity.html) superblock and hash tree after its filesystem (spec §3.5), which add about 0.8% to its size.
+A consumer that sets up a dm-verity device from the root digest has the kernel check each block as it is read.
+Any other consumer can ignore them: the layer is a complete EROFS filesystem, and a mount without dm-verity does not read what follows it.
+
+Two annotations on the layer's descriptor describe the hashes:
+
+| Annotation | Value |
+|---|---|
+| `org.erofs.dmverity.hash_offset` | The size of the filesystem, where the superblock starts |
+| `org.erofs.dmverity.root_digest` | The root hash, as `sha256:<hex>` |
+
+Data and hash blocks are 4096 bytes, the size that the spec assumes when a layer does not name one.
+There is no salt, so the same input gives the same bytes and the same root hash.
+
+Check a layer without root:
+
+```sh
+MANIFEST=$(jq -r '.manifests[0].digest | split(":")[1]' out/index.json)
+DESC=$(jq '.layers[0]' out/blobs/sha256/$MANIFEST)
+LAYER=out/blobs/sha256/$(jq -r '.digest | split(":")[1]' <<<"$DESC")
+OFFSET=$(jq -r '.annotations["org.erofs.dmverity.hash_offset"]' <<<"$DESC")
+ROOT=$(jq -r '.annotations["org.erofs.dmverity.root_digest"] | split(":")[1]' <<<"$DESC")
+veritysetup verify --hash-offset=$OFFSET $LAYER $LAYER $ROOT
+```
+
+Mount it with every read verified:
+
+```sh
+sudo veritysetup open --hash-offset=$OFFSET $LAYER apko-erofs $LAYER $ROOT
+sudo mount -t erofs -o ro /dev/mapper/apko-erofs /mnt/apko-erofs
+# ...later:
+sudo umount /mnt/apko-erofs
+sudo veritysetup close apko-erofs
+```
+
+The kernel's own dm-verity target does not read the superblock, so a table written by hand, such as one in `dm-mod.create=` on a kernel command line, starts the hash tree one block after `hash_offset`: with `N = hash_offset / 4096` data blocks, the hash start block is `N + 1` and the salt is `-`.
+The root hash does not cover the superblock, so take the parameters from the annotations of a manifest you trust.
+
+`apko erofs mount` does not set up dm-verity.
+
 ## Using EROFS support as a Go library
 
 ### From apko-consuming projects
@@ -349,7 +391,7 @@ For inspection, apko *does* expose a focused leaf library — see `chainguard.de
 ## Current limitations
 
 - **No compression.** apko emits raw `application/vnd.erofs` layers only. The draft spec defines `application/vnd.erofs+zstd` but neither apko's writer nor the underlying go-erofs library writes compressed images yet.
-- **No dm-verity.** The spec's verified-mount path (§3.5) is not produced.
+- **dm-verity is not used by apko's own reader.** `apko erofs mount` and `apko erofs ls` do not check the hashes behind the filesystem.
 - **No chunk index.** Lazy-loading runtimes (per spec §3.4) won't get an index; reads are sequential.
 - **No `overlay-data` or `device` roles.** Only `overlay-lower` (and unannotated final) layers are emitted.
 - **Hardlinks are shared in single-layer builds.** Names pointing at one inode in the source rootfs point at one inode in the image, so the data is stored once and `st_nlink`/`st_ino` identity survives. A link name binds to whatever sits at the target path in the image, which is what `link(2)` does when the same rootfs is replayed from a tar layer. A link whose target the writer cannot find under the Linkname it was handed — removed by a `paths` directive, reached through a symlinked directory component, which its flat path lookup does not follow, or itself another link not yet written — is materialized as an independent copy instead, the materialize-or-fail choice spec §3.7 leaves to the producer. A layered build materializes every hardlink as a copy, in every layer. apko can only recognize a hardlink when the rootfs was assembled from unpacked apks; one read back off disk reports the two names as unrelated files, and each gets a copy.

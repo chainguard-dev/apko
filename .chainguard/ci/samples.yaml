@@ -194,6 +194,7 @@ checks:
         - go-1.27~1.27
         - bash
         - coreutils
+        - cryptsetup~2.8 # veritysetup
         - erofs-utils~1.9
         - findutils
         - jq
