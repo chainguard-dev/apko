@@ -129,3 +129,42 @@ func TestWithFormatInvalid(t *testing.T) {
 		t.Error("NewOptions(WithFormat(\"squashfs\")) = nil error, want an error")
 	}
 }
+
+// TestNewOptionsValidatesFormat pins that NewOptions rejects an unrecognized
+// layer format supplied through WithImageConfiguration, matching New. Empty,
+// tar, and erofs remain valid.
+func TestNewOptionsValidatesFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		format  types.LayerFormat
+		wantErr bool
+	}{{
+		name:   "empty",
+		format: "",
+	}, {
+		name:   "tar",
+		format: types.LayerFormatTar,
+	}, {
+		name:   "erofs",
+		format: types.LayerFormatErofs,
+	}, {
+		name:    "squashfs",
+		format:  types.LayerFormat("squashfs"),
+		wantErr: true,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := NewOptions(WithImageConfiguration(types.ImageConfiguration{
+				Format: tc.format,
+			}))
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("NewOptions = nil error, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewOptions: %v", err)
+			}
+		})
+	}
+}
