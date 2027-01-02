@@ -914,7 +914,10 @@ func (p *PkgResolver) GetPackageWithDependencies(ctx context.Context, pkgName st
 		}
 	}
 	// are there any installIf dependencies?
-	for dep, depPkg := range added {
+	// Walk dependencies as a queue rather than ranging over added: packages
+	// appended below can trigger further installIfs, and the order is stable.
+	for i := 0; i < len(dependencies); i++ {
+		dep, depPkg := dependencies[i].Name, added[dependencies[i].Name]
 		depPkgList, ok := p.installIf(dep)
 		if !ok {
 			depPkgList, ok = p.installIf(fmt.Sprintf("%s=%s", dep, depPkg.Version))
@@ -941,10 +944,20 @@ func (p *PkgResolver) GetPackageWithDependencies(ctx context.Context, pkgName st
 				}
 			}
 			if matchCount == len(installIfPkg.InstallIf) {
-				// all dependencies are met, so add it
-				if _, ok := added[installIfPkg.Name]; !ok {
-					dependencies = append(dependencies, installIfPkg.RepositoryPackage)
-					added[installIfPkg.Name] = installIfPkg.RepositoryPackage
+				// all dependencies are met, so add it, after its own dependencies
+				if _, ok := added[installIfPkg.Name]; ok {
+					continue
+				}
+				extra, extraConflicts, err := p.getPackageDependencies(ctx, installIfPkg.RepositoryPackage, pin, map[string]struct{}{pkg.Name: {}}, localExisting, existingOrigins, dq)
+				if err != nil {
+					return nil, nil, nil, &DepError{installIfPkg.RepositoryPackage, err}
+				}
+				conflicts = append(conflicts, extraConflicts...)
+				for _, d := range append(extra, installIfPkg.RepositoryPackage) {
+					if _, ok := added[d.Name]; !ok && d.Name != pkg.Name {
+						dependencies = append(dependencies, d)
+						added[d.Name] = d
+					}
 				}
 			}
 		}
